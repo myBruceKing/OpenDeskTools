@@ -62,6 +62,36 @@ describe("RangeNumberField", () => {
     expect(onChange).toHaveBeenLastCalledWith(100);
     expect(number.value).toBe("100");
   });
+
+  it("cancels numeric draft edits on Escape without committing the discarded value", async () => {
+    const onChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <RangeNumberField
+          label="背景遮罩"
+          value={24}
+          min={0}
+          max={100}
+          unit="%"
+          onChange={onChange}
+        />
+      );
+    });
+
+    const number = host.querySelector('[aria-label="背景遮罩数值"]') as HTMLInputElement;
+    await act(async () => {
+      number.focus();
+      setInputValue(number, "88");
+      number.dispatchEvent(new Event("input", { bubbles: true }));
+      number.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      number.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(number.value).toBe("24");
+  });
 });
 
 function setInputValue(input: HTMLInputElement, value: string) {

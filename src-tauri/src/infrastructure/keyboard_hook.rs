@@ -5,6 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use thiserror::Error;
+mod remote_buttons;
+mod remote_voice;
+pub(crate) use remote_buttons::RemoteVendorButton;
+pub(crate) use remote_voice::RemoteVoiceF5Gate;
+
+#[cfg(windows)]
+const REFRESH_HOOK_MESSAGE: u32 = 0x8000 + 92;
 
 const EVENT_CAPACITY: usize = 64;
 const VK_TAB: u32 = 0x09;
@@ -96,6 +103,7 @@ type RuntimeSink = Arc<dyn Fn(RuntimeHotkeyEvent) + Send + Sync + 'static>;
 type CaptureSink = Arc<dyn Fn(u64, String) + Send + Sync + 'static>;
 type SurfaceEscapeSink = Arc<dyn Fn(u64) + Send + Sync + 'static>;
 type SurfaceNavigationSink = Arc<dyn Fn(u64, SurfaceNavigationKey) + Send + Sync + 'static>;
+type RemoteVendorSink = Arc<dyn Fn(RemoteVendorButton, bool) + Send + Sync + 'static>;
 
 #[derive(Debug, Error)]
 pub enum KeyboardHookError {
@@ -112,6 +120,12 @@ pub enum KeyboardHookError {
     HookInstall(u32),
     #[error("failed to stop keyboard hook worker with Win32 error {0}")]
     StopSignal(u32),
+    #[cfg(windows)]
+    #[error("failed to request keyboard hook refresh with Win32 error {0}")]
+    RefreshRequest(u32),
+    #[cfg(windows)]
+    #[error("keyboard hook refresh timed out")]
+    RefreshTimeout,
     #[error("keyboard hook worker panicked")]
     WorkerPanicked,
 }
@@ -141,6 +155,12 @@ struct SurfaceNavigationRegistration {
     sink: SurfaceNavigationSink,
 }
 
+#[derive(Clone)]
+struct RemoteVendorRegistration {
+    generation: u64,
+    sink: RemoteVendorSink,
+}
+
 enum BrokerEvent {
     Runtime(RuntimeHotkeyEvent),
     Capture {
@@ -153,6 +173,11 @@ enum BrokerEvent {
     SurfaceNavigation {
         generation: u64,
         key: SurfaceNavigationKey,
+    },
+    RemoteVendor {
+        generation: u64,
+        button: RemoteVendorButton,
+        pressed: bool,
     },
 }
 
@@ -428,6 +453,7 @@ struct BrokerState {
     capture: Option<CaptureRegistration>,
     surface_escapes: Vec<SurfaceEscapeRegistration>,
     surface_navigation: Option<SurfaceNavigationRegistration>,
+    remote_vendor_buttons: Option<RemoteVendorRegistration>,
     runtime_keys: RuntimeKeyState,
     capture_keys: CaptureKeyState,
     surface_escape_keys: SurfaceEscapeKeyState,
@@ -479,23 +505,27 @@ struct WorkerState {
 
 #[derive(Debug)]
 struct BrokerInner {
+    remote_voice_f5: Arc<RemoteVoiceF5Gate>,
     state: Mutex<BrokerState>,
     lifecycle: Mutex<WorkerState>,
     next_generation: AtomicU64,
     next_session: AtomicU64,
     next_surface_escape_generation: AtomicU64,
     next_surface_navigation_generation: AtomicU64,
+    next_remote_vendor_generation: AtomicU64,
 }
 
 impl Default for BrokerInner {
     fn default() -> Self {
         Self {
+            remote_voice_f5: Arc::new(RemoteVoiceF5Gate::default()),
             state: Mutex::new(BrokerState::default()),
             lifecycle: Mutex::new(WorkerState::default()),
             next_generation: AtomicU64::new(0),
             next_session: AtomicU64::new(0),
             next_surface_escape_generation: AtomicU64::new(0),
             next_surface_navigation_generation: AtomicU64::new(0),
+            next_remote_vendor_generation: AtomicU64::new(0),
         }
     }
 }
@@ -505,7 +535,114 @@ pub struct KeyboardHookBroker {
     inner: Arc<BrokerInner>,
 }
 
+pub(crate) struct RemoteVendorButtonLease {
+    inner: std::sync::Weak<BrokerInner>,
+    generation: u64,
+}
+
+impl Drop for RemoteVendorButtonLease {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            if let Ok(mut state) = inner.state.lock() {
+                if state
+                    .remote_vendor_buttons
+                    .as_ref()
+                    .is_some_and(|registration| registration.generation == self.generation)
+                {
+                    state.remote_vendor_buttons = None;
+                }
+            }
+        }
+    }
+}
+
 impl KeyboardHookBroker {
+    pub(crate) fn register_remote_vendor_buttons<F>(
+        &self,
+        sink: F,
+    ) -> Result<RemoteVendorButtonLease, KeyboardHookError>
+    where
+        F: Fn(RemoteVendorButton, bool) + Send + Sync + 'static,
+    {
+        self.ensure_started()?;
+        let generation = self
+            .inner
+            .next_remote_vendor_generation
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        self.inner
+            .state
+            .lock()
+            .map_err(|_| KeyboardHookError::LockPoisoned)?
+            .remote_vendor_buttons = Some(RemoteVendorRegistration {
+            generation,
+            sink: Arc::new(sink),
+        });
+        Ok(RemoteVendorButtonLease {
+            inner: Arc::downgrade(&self.inner),
+            generation,
+        })
+    }
+
+    pub(crate) fn disable_remote_voice_f5(&self) {
+        self.inner.remote_voice_f5.set_enabled(false);
+    }
+
+    pub(crate) fn prepare_remote_voice_f5(
+        &self,
+    ) -> Result<Arc<RemoteVoiceF5Gate>, KeyboardHookError> {
+        self.ensure_started()?;
+        self.inner.remote_voice_f5.begin_connection();
+        #[cfg(windows)]
+        {
+            let generation = self.queue_remote_voice_f5_refresh()?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while self
+                .inner
+                .remote_voice_f5
+                .refresh_applied
+                .load(Ordering::Acquire)
+                < generation
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(KeyboardHookError::RefreshTimeout);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        Ok(Arc::clone(&self.inner.remote_voice_f5))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn request_remote_voice_f5_refresh(&self) -> Result<(), KeyboardHookError> {
+        self.queue_remote_voice_f5_refresh().map(|_| ())
+    }
+
+    #[cfg(windows)]
+    fn queue_remote_voice_f5_refresh(&self) -> Result<u64, KeyboardHookError> {
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+        let thread_id = self
+            .inner
+            .lifecycle
+            .lock()
+            .map_err(|_| KeyboardHookError::LockPoisoned)?
+            .hook_thread_id;
+        let generation = self
+            .inner
+            .remote_voice_f5
+            .refresh_requested
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        // GATT callbacks queue this before the first F5; waiting here could
+        // deadlock against that F5's attribution wait on the hook thread.
+        if unsafe { PostThreadMessageW(thread_id, REFRESH_HOOK_MESSAGE, generation as usize, 0) }
+            == 0
+        {
+            return Err(KeyboardHookError::RefreshRequest(unsafe { GetLastError() }));
+        }
+        Ok(generation)
+    }
     pub fn register_surface_escape<F>(&self, sink: F) -> Result<u64, KeyboardHookError>
     where
         F: Fn(u64) + Send + Sync + 'static,
@@ -683,6 +820,7 @@ impl KeyboardHookBroker {
     }
 
     pub fn shutdown(&self) -> Result<(), KeyboardHookError> {
+        self.inner.remote_voice_f5.set_enabled(false);
         {
             let mut state = self
                 .inner
@@ -693,6 +831,7 @@ impl KeyboardHookBroker {
             state.capture = None;
             state.surface_escapes.clear();
             state.surface_navigation = None;
+            state.remote_vendor_buttons = None;
             state.runtime_keys.clear();
             state.capture_keys.clear();
             state.surface_escape_keys.clear();
@@ -843,7 +982,45 @@ fn dispatch_event(inner: &BrokerInner, event: BrokerEvent) {
                 sink(generation, key);
             }
         }
+        BrokerEvent::RemoteVendor {
+            generation,
+            button,
+            pressed,
+        } => {
+            let sink = inner.state.lock().ok().and_then(|state| {
+                state
+                    .remote_vendor_buttons
+                    .as_ref()
+                    .filter(|registration| registration.generation == generation)
+                    .map(|registration| Arc::clone(&registration.sink))
+            });
+            if let Some(sink) = sink {
+                sink(button, pressed);
+            }
+        }
     }
+}
+
+fn queue_remote_vendor_key(
+    state: &BrokerState,
+    virtual_key: u32,
+    scan_code: u32,
+    transition: KeyTransition,
+    events: &SyncSender<BrokerEvent>,
+) -> bool {
+    let Some(registration) = &state.remote_vendor_buttons else {
+        return false;
+    };
+    let Some(button) = RemoteVendorButton::from_key(virtual_key, scan_code) else {
+        return false;
+    };
+    events
+        .try_send(BrokerEvent::RemoteVendor {
+            generation: registration.generation,
+            button,
+            pressed: transition == KeyTransition::Down,
+        })
+        .is_ok()
 }
 
 fn normalized_token(pressed: &HashSet<u32>, virtual_key: u32, extended: bool) -> Option<String> {
@@ -996,13 +1173,14 @@ fn run_windows_hook(
     unsafe { PeekMessageW(&mut probe, null_mut(), 0, 0, PM_NOREMOVE) };
     let thread_id = unsafe { GetCurrentThreadId() };
     let module = unsafe { GetModuleHandleW(null()) };
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
+    let mut hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
     if hook.is_null() {
         let _ = ready.send(Err(KeyboardHookError::HookInstall(unsafe {
             GetLastError()
         })));
         return;
     }
+    let refresh_inner = inner.clone();
     let context = HookContext { inner, events };
     let installed = hook_context_slot()
         .lock()
@@ -1030,6 +1208,26 @@ fn run_windows_hook(
     }
     let mut message: MSG = unsafe { mem::zeroed() };
     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
+        if message.message == REFRESH_HOOK_MESSAGE {
+            // Keep this broker's one hook ahead of a newly installed IME hook.
+            // Voice sessions request it; no timer or second hook thread exists.
+            let refreshed =
+                unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
+            if !refreshed.is_null() {
+                if unsafe { UnhookWindowsHookEx(hook) } != 0 {
+                    hook = refreshed;
+                    if let Some(inner) = refresh_inner.upgrade() {
+                        inner
+                            .remote_voice_f5
+                            .refresh_applied
+                            .store(message.wParam as u64, Ordering::Release);
+                    }
+                } else {
+                    unsafe { UnhookWindowsHookEx(refreshed) };
+                }
+            }
+            continue;
+        }
         unsafe {
             TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -1060,6 +1258,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize)
     };
     let keyboard = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
     if keyboard.flags & LLKHF_INJECTED != 0 {
+        if keyboard.vkCode == 0xFC {
+            if let Some(inner) = hook_context_slot()
+                .try_lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().and_then(|context| context.inner.upgrade()))
+            {
+                // WeType emits this break-key pair when its voice hook reacts.
+                inner.remote_voice_f5.observe_ime_marker();
+            }
+        }
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     }
     let Some(context) = hook_context_slot()
@@ -1072,6 +1280,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize)
     let Some(inner) = context.inner.upgrade() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
+    if inner
+        .remote_voice_f5
+        .handle(keyboard.vkCode, transition, false, std::thread::sleep)
+    {
+        return 1;
+    }
     let foreground = unsafe { GetForegroundWindow() };
     let foreground_window = (!foreground.is_null()).then_some(foreground as usize);
     let foreground_process_id = foreground_window.and_then(|_| {
@@ -1082,6 +1296,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize)
     let Ok(mut state) = inner.state.try_lock() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
+    // Observe the narrow vendor family; original events continue down the hook chain.
+    let _ = queue_remote_vendor_key(
+        &state,
+        keyboard.vkCode,
+        keyboard.scanCode,
+        transition,
+        &context.events,
+    );
     if let Some(capture) = state.capture.clone() {
         let (token, suppress) = state.capture_keys.handle(
             keyboard.vkCode,
@@ -1150,6 +1372,122 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_vendor_keys_require_active_registration_and_preserve_edges() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut state = BrokerState::default();
+        assert!(!queue_remote_vendor_key(
+            &state,
+            0xff,
+            0x30,
+            KeyTransition::Down,
+            &tx
+        ));
+        state.remote_vendor_buttons = Some(RemoteVendorRegistration {
+            generation: 7,
+            sink: Arc::new(|_, _| {}),
+        });
+        for key in [0xaf, 0xae, 0xad, 0x27, 0x5d, 0x74] {
+            assert!(!queue_remote_vendor_key(
+                &state,
+                key,
+                0x30,
+                KeyTransition::Down,
+                &tx
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+        for transition in [KeyTransition::Down, KeyTransition::Up] {
+            assert!(queue_remote_vendor_key(&state, 0xff, 0x30, transition, &tx));
+            assert!(matches!(rx.try_recv().unwrap(), BrokerEvent::RemoteVendor {
+                generation: 7,
+                button: RemoteVendorButton::VolumeUp,
+                pressed,
+            } if pressed == (transition == KeyTransition::Down)));
+        }
+        let (full_tx, _full_rx) = mpsc::sync_channel(0);
+        assert!(!queue_remote_vendor_key(
+            &state,
+            0xff,
+            0x30,
+            KeyTransition::Down,
+            &full_tx
+        ));
+    }
+
+    #[test]
+    fn remote_vendor_lease_discards_queued_old_session_events() {
+        let inner = Arc::new(BrokerInner::default());
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink_received = Arc::clone(&received);
+        inner.state.lock().unwrap().remote_vendor_buttons = Some(RemoteVendorRegistration {
+            generation: 7,
+            sink: Arc::new(move |button, pressed| {
+                sink_received.lock().unwrap().push((button, pressed))
+            }),
+        });
+        let lease = RemoteVendorButtonLease {
+            inner: Arc::downgrade(&inner),
+            generation: 7,
+        };
+        dispatch_event(
+            &inner,
+            BrokerEvent::RemoteVendor {
+                generation: 6,
+                button: RemoteVendorButton::VolumeUp,
+                pressed: true,
+            },
+        );
+        assert!(received.lock().unwrap().is_empty());
+        dispatch_event(
+            &inner,
+            BrokerEvent::RemoteVendor {
+                generation: 7,
+                button: RemoteVendorButton::VolumeUp,
+                pressed: true,
+            },
+        );
+        assert_eq!(
+            *received.lock().unwrap(),
+            [(RemoteVendorButton::VolumeUp, true)]
+        );
+        drop(lease);
+        dispatch_event(
+            &inner,
+            BrokerEvent::RemoteVendor {
+                generation: 7,
+                button: RemoteVendorButton::VolumeDown,
+                pressed: true,
+            },
+        );
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dropping_an_old_vendor_lease_does_not_remove_new_registration() {
+        let inner = Arc::new(BrokerInner::default());
+        let old = RemoteVendorButtonLease {
+            inner: Arc::downgrade(&inner),
+            generation: 7,
+        };
+        inner.state.lock().unwrap().remote_vendor_buttons = Some(RemoteVendorRegistration {
+            generation: 8,
+            sink: Arc::new(|_, _| {}),
+        });
+        drop(old);
+        assert_eq!(
+            inner
+                .state
+                .lock()
+                .unwrap()
+                .remote_vendor_buttons
+                .as_ref()
+                .unwrap()
+                .generation,
+            8
+        );
+    }
 
     fn registration(generation: u64) -> RuntimeRegistration {
         RuntimeRegistration {

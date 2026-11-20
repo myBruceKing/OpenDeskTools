@@ -81,6 +81,8 @@ describe("ThemePage", () => {
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('role="switch" aria-checked="true"');
     expect(html).toContain('<option value="fast" selected="">快速</option>');
+    expect(html).toMatch(/role="combobox"[^>]*aria-label="动画速度"/);
+    expect(html).toMatch(/role="combobox"[^>]*aria-label="背景适配"/);
     expect(html).toContain('role="radio" aria-checked="true"');
     expect(html).toContain("图片皮肤");
     expect(html).toContain("色盘");

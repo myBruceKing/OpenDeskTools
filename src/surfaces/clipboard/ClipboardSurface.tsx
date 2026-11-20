@@ -162,9 +162,12 @@ export function ClipboardSurface({
     if (menu && !items.some((item) => item.id === menu.id)) setMenu(null);
     if (deleteId && !state.viewModel.items.some((item) => item.id === deleteId)) setDeleteId(null);
     if (previewId && !items.some((item) => item.id === previewId)) closePreviewNow();
-  }, [deleteId, items, menu, state.viewModel.items]);
+  }, [deleteId, items, menu, previewId, state.viewModel.items]);
 
   const tracePreview = (event: ClipboardPreviewDebugEvent, recordId = previewIdRef.current) => {
+    if (!import.meta.env.DEV) {
+      return;
+    }
     void onTracePreviewDebug(event, recordId).catch((error) => {
       console.error("Failed to write clipboard preview debug trace", error);
     });

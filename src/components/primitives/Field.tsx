@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FocusEvent, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FocusEvent, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { canonicalHotkeyKeyFromInput } from "../../app/hotkeyKeyContract";
 import styles from "./Field.module.css";
 
@@ -30,13 +30,7 @@ export function TextField({ unit, className = "", ...props }: TextFieldProps) {
   );
 }
 
-export function SelectField({ className = "", children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <span className={[styles.fieldWrap, className].filter(Boolean).join(" ")}>
-      <select {...props}>{children}</select>
-    </span>
-  );
-}
+export { SelectField } from "./SelectField";
 
 type RangeNumberFieldProps = {
   label: string;
@@ -61,6 +55,7 @@ export function RangeNumberField({
   const [rangeValue, setRangeValue] = useState(value);
   const pendingValueRef = useRef(value);
   const lastCommittedValueRef = useRef(value);
+  const cancellingDraftRef = useRef(false);
 
   useEffect(() => {
     setDraft(String(value));
@@ -91,6 +86,11 @@ export function RangeNumberField({
   };
 
   const commitDraft = () => {
+    if (cancellingDraftRef.current) {
+      cancellingDraftRef.current = false;
+      setDraft(String(value));
+      return;
+    }
     const parsed = Number(draft);
     if (!Number.isFinite(parsed)) {
       setDraft(String(value));
@@ -143,6 +143,7 @@ export function RangeNumberField({
             event.currentTarget.blur();
           } else if (event.key === "Escape") {
             event.preventDefault();
+            cancellingDraftRef.current = true;
             setDraft(String(value));
             event.currentTarget.blur();
           }

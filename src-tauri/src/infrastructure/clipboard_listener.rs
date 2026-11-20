@@ -396,7 +396,13 @@ fn process_clipboard_notification<R: ClipboardReader, T: ClipboardRecordTarget>(
         return false;
     }
 
-    let files = reader.read_files().unwrap_or(None);
+    // Read errors mean the clipboard stayed busy through every bounded open
+    // attempt, not that the payload is absent. Remember them so an image- or
+    // file-only copy keeps its deferred retry instead of being committed as
+    // "nothing to record" and silently lost.
+    let files_read = reader.read_files();
+    let files_unavailable = files_read.is_err();
+    let files = files_read.unwrap_or(None);
     // A normal file drop is already the most specific payload. Probing bitmap
     // and text formats afterwards can force a delayed-rendering clipboard owner
     // to do unnecessary work while the clipboard remains open, racing the
@@ -404,9 +410,9 @@ fn process_clipboard_notification<R: ClipboardReader, T: ClipboardRecordTarget>(
     // is a single common image: chat clients publish that dual payload and the
     // durable bitmap must continue to win over their temporary file.
     let probe_image = files.as_ref().is_none_or(clipboard_files_are_single_image);
-    let image = probe_image
-        .then(|| reader.read_image().unwrap_or(None))
-        .flatten();
+    let image_read = probe_image.then(|| reader.read_image());
+    let image_unavailable = matches!(image_read, Some(Err(())));
+    let image = image_read.and_then(Result::ok).flatten();
     let text = if files.is_some() {
         None
     } else {
@@ -467,6 +473,8 @@ fn process_clipboard_notification<R: ClipboardReader, T: ClipboardRecordTarget>(
         }
     } else if let Some(text) = text.filter(|text| !text.is_empty()) {
         target.record_listener_text(text, captured_at_ms, source)
+    } else if files_unavailable || image_unavailable {
+        return true;
     } else {
         commit_sequence(last_sequence, sequence);
         return false;
@@ -1630,12 +1638,15 @@ mod platform {
         A: ClipboardApi,
         F: FnMut(),
     {
+        // Distinguish "no usable image" from "every image format stayed locked"
+        // so the caller can schedule a bounded deferred re-read.
+        let mut contended = false;
         let png_format = api.png_format();
         if png_format != 0 && api.is_format_available(png_format) {
-            if let Ok(Some(image)) =
-                read_encoded_image_format_with_retries(api, png_format, &mut wait_before_retry)
-            {
-                return Ok(Some(image));
+            match read_encoded_image_format_with_retries(api, png_format, &mut wait_before_retry) {
+                Ok(Some(image)) => return Ok(Some(image)),
+                Ok(None) => {}
+                Err(()) => contended = true,
             }
         }
         for format in [CF_DIBV5_FORMAT, CF_DIB_FORMAT] {
@@ -1644,7 +1655,8 @@ mod platform {
             }
             match read_image_format_with_retries(api, format, &mut wait_before_retry) {
                 Ok(Some(image)) => return Ok(Some(image)),
-                Ok(None) | Err(()) => continue,
+                Ok(None) => continue,
+                Err(()) => contended = true,
             }
         }
         if api.is_format_available(CF_BITMAP_FORMAT) {
@@ -1657,11 +1669,18 @@ mod platform {
                     Ok(Some(image)) => return Ok(Some(image)),
                     Ok(None) => break,
                     Err(()) if attempt + 1 < OPEN_ATTEMPTS => wait_before_retry(),
-                    Err(()) => break,
+                    Err(()) => {
+                        contended = true;
+                        break;
+                    }
                 }
             }
         }
-        Ok(None)
+        if contended {
+            Err(())
+        } else {
+            Ok(None)
+        }
     }
 
     fn read_encoded_image_format_with_retries<A, F>(

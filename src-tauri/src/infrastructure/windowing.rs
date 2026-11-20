@@ -3,8 +3,8 @@ use tauri::{LogicalSize, Runtime, WebviewWindow};
 pub const MAIN_WEBVIEW_LABEL: &str = "main";
 const DEFAULT_WIDTH: u32 = 1080;
 const DEFAULT_HEIGHT: u32 = 720;
-const MIN_WIDTH: u32 = 960;
-const MIN_HEIGHT: u32 = 640;
+pub(crate) const MIN_WIDTH: u32 = 960;
+pub(crate) const MIN_HEIGHT: u32 = 640;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct InitialWindowSize {

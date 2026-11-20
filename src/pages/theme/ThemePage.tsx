@@ -165,6 +165,7 @@ export function ThemePage({
               />
               <FieldRow label="动画速度">
                 <SelectField
+                  aria-label="动画速度"
                   value={current?.animationSpeed ?? ""}
                   disabled={!ready}
                   onChange={(event) => update({ animationSpeed: event.target.value as AnimationSpeed })}
@@ -237,6 +238,7 @@ export function ThemePage({
               <div className={styles.skinControlGrid} data-disabled={skinControlsDisabled}>
                 <FieldRow label="背景适配">
                   <SelectField
+                    aria-label="背景适配"
                     value={current?.backgroundFit ?? "cover"}
                     disabled={skinControlsDisabled}
                     onChange={(event) => update({ backgroundFit: event.target.value as BackgroundFit })}

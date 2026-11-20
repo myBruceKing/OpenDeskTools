@@ -253,9 +253,15 @@ fn remove_element(
         .find(close)
         .map(|index| element_start + index + close.len())
         .ok_or(ElevatedAutostartError::InvalidTaskDefinition(element))?;
+    // Keep the byte offset on a UTF-8 boundary: localized task XML can place a
+    // multi-byte character directly before the removed element.
     let start = xml[..element_start]
-        .rfind(|character: char| !character.is_whitespace())
-        .map_or(element_start, |index| index + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, character)| !character.is_whitespace())
+        .map_or(element_start, |(index, character)| {
+            index + character.len_utf8()
+        });
     let end = xml[element_end..]
         .find(|character: char| !character.is_whitespace())
         .map_or(element_end, |index| element_end + index);
@@ -668,5 +674,15 @@ mod tests {
         assert!(once.contains("<Count>3</Count>"));
         assert!(once.contains("<Interval>PT1M</Interval>"));
         assert!(!once.contains("PT9M"));
+    }
+
+    #[test]
+    fn remove_element_preserves_multibyte_utf8_prefix() {
+        let input = "<Task><Settings>中文注释<RestartOnFailure><Count>9</Count><Interval>PT9M</Interval></RestartOnFailure>\
+                     <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy></Settings></Task>";
+        let patched = patch_exported_task_xml(input).expect("multibyte prefix should not panic");
+        assert!(patched.contains("中文注释"));
+        assert_eq!(patched.matches("<RestartOnFailure>").count(), 1);
+        assert!(patched.contains("<Count>3</Count>"));
     }
 }

@@ -31,7 +31,7 @@ pub struct GeneralCommandError {
     message: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_general_settings<R: Runtime>(
     app: AppHandle<R>,
     runtime: State<'_, ApplicationRuntime>,
@@ -190,6 +190,9 @@ pub fn restart_as_administrator<R: Runtime>(app: AppHandle<R>) -> Result<(), Gen
         .spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(250));
             crate::infrastructure::single_instance::stop_listener(&app);
+            if let Some(runtime) = app.try_state::<ApplicationRuntime>() {
+                let _ = runtime.remote_voice().shutdown();
+            }
             app.exit(0);
         })
         .map_err(|error| GeneralCommandError {
@@ -255,6 +258,9 @@ pub async fn select_and_migrate_data_directory<R: Runtime>(
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(700));
         crate::infrastructure::single_instance::stop_listener(&app);
+        if let Some(runtime) = app.try_state::<ApplicationRuntime>() {
+            let _ = runtime.remote_voice().shutdown();
+        }
         app.request_restart();
     });
     Ok(Some(result))
@@ -264,12 +270,13 @@ fn current_view_model<R: Runtime>(
     app: &AppHandle<R>,
     runtime: &ApplicationRuntime,
 ) -> GeneralViewModel {
+    let elevated_autostart_enabled = runtime.elevated_autostart().is_enabled();
     build_view_model(
         app.package_info().version.to_string(),
         GeneralBehavior {
-            autostart_enabled: runtime.elevated_autostart().is_enabled()
+            autostart_enabled: elevated_autostart_enabled
                 || runtime.autostart().is_enabled().unwrap_or(false),
-            elevated_autostart_enabled: runtime.elevated_autostart().is_enabled(),
+            elevated_autostart_enabled,
             start_minimized: runtime.start_minimized(),
             close_to_tray: runtime.close_to_tray(),
             tray_icon_visible: runtime.tray_icon_visible(),

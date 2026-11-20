@@ -42,7 +42,9 @@ yarn-error.log*
 .agents/
 .codegraph/
 .codex/
+tmp/
 design-qa.md
+docs/reviews/
 docs/audits/**/*.png
 *.md
 !/README.md

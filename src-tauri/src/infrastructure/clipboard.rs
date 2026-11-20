@@ -15,6 +15,11 @@ use super::source_icon::{SourceIconError, SourceIconService};
 use super::storage::{StorageError, StorageService};
 
 pub const CLIPBOARD_HISTORY_CAPACITY: u32 = 100;
+/// Minimum interval between retention passes triggered by history reads.
+/// Inserts still enforce capacity immediately and settings changes still run
+/// the full policy; this only bounds the time-based expiry check.
+#[cfg(not(test))]
+const HISTORY_RETENTION_RECHECK_MS: u64 = 60_000;
 pub const JS_MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_SOURCE_APPLICATION_CHARS: usize = 256;
@@ -179,6 +184,13 @@ pub struct ClipboardService {
     source_icons: SourceIconService,
     image_lifecycle: Mutex<()>,
     corrupt_history_row_observations: AtomicU64,
+    /// Wall-clock time of the last completed retention/capacity pass. History
+    /// reads only re-run the policy after [HISTORY_RETENTION_RECHECK_MS], so
+    /// opening Win+V or refreshing several WebViews does not contend for the
+    /// image lifecycle lock and a write transaction on every read.
+    last_retention_pass_ms: AtomicU64,
+    /// Compiled sensitive-text rules keyed by their source patterns.
+    sensitive_matchers: Mutex<Option<(Vec<String>, Vec<regex::Regex>)>>,
     #[cfg(test)]
     after_image_store_hook: Mutex<Option<AfterImageStoreHook>>,
 }
@@ -220,6 +232,8 @@ impl ClipboardService {
             source_icons,
             image_lifecycle: Mutex::new(()),
             corrupt_history_row_observations: AtomicU64::new(0),
+            last_retention_pass_ms: AtomicU64::new(0),
+            sensitive_matchers: Mutex::new(None),
             #[cfg(test)]
             after_image_store_hook: Mutex::new(None),
         };
@@ -518,7 +532,12 @@ impl ClipboardService {
         // Unit tests intentionally use synthetic historical timestamps; their
         // policy behavior is covered through explicit reconciliation tests.
         #[cfg(not(test))]
-        self.apply_settings_retention_and_capacity()?;
+        if current_timestamp_ms()
+            .saturating_sub(self.last_retention_pass_ms.load(Ordering::Relaxed))
+            >= HISTORY_RETENTION_RECHECK_MS
+        {
+            self.apply_settings_retention_and_capacity()?;
+        }
         if !(1..=CLIPBOARD_HISTORY_CAPACITY).contains(&query.limit) {
             return Err(ClipboardError::InvalidLimit);
         }
@@ -641,10 +660,30 @@ impl ClipboardService {
     }
 
     fn matches_sensitive_rule(&self, text: &str, settings: &ClipboardSettings) -> bool {
-        settings.sensitive_rules.iter().any(|rule| {
-            regex::Regex::new(rule)
-                .map(|expression| expression.is_match(text))
-                .unwrap_or(false)
+        if settings.sensitive_rules.is_empty() {
+            return false;
+        }
+        let Ok(mut cache) = self.sensitive_matchers.lock() else {
+            // A poisoned cache must not disable privacy filtering.
+            return settings.sensitive_rules.iter().any(|rule| {
+                regex::Regex::new(rule).is_ok_and(|expression| expression.is_match(text))
+            });
+        };
+        let stale = cache
+            .as_ref()
+            .is_none_or(|(rules, _)| rules != &settings.sensitive_rules);
+        if stale {
+            let compiled = settings
+                .sensitive_rules
+                .iter()
+                .filter_map(|rule| regex::Regex::new(rule).ok())
+                .collect();
+            *cache = Some((settings.sensitive_rules.clone(), compiled));
+        }
+        cache.as_ref().is_some_and(|(_, expressions)| {
+            expressions
+                .iter()
+                .any(|expression| expression.is_match(text))
         })
     }
 
@@ -691,6 +730,8 @@ impl ClipboardService {
             Ok((removed, image_references))
         })?;
         self.remove_image_references(image_references);
+        self.last_retention_pass_ms
+            .store(current_timestamp_ms(), Ordering::Relaxed);
         Ok(removed)
     }
 

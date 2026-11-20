@@ -1,0 +1,17 @@
+The agent's own code follows the repository's PolyForm Noncommercial 1.0.0
+license, reproduced in ../LICENSE. This does not change third-party licenses.
+
+MinHook Rust wrapper: minhook crate 0.9.0, pinned exactly in Cargo.toml/Cargo.lock.
+https://crates.io/crates/minhook/0.9.0
+https://github.com/Jakobzs/minhook
+MIT; original text in minhook-rust-MIT.txt.
+Requires Rust 1.85.0, builds upstream C MinHook plus HDE64 using cc.
+
+Bundled native MinHook and Hacker Disassembler Engine portions:
+https://github.com/TsudaKageyu/minhook
+BSD 2-Clause; complete original notice in minhook-native-HDE-BSD.txt.
+No custom instruction decoder or Frida component is included in this agent.
+
+Remaining transitive packages are locked in Cargo.lock and retain their own
+upstream licenses; serde/serde_json use MIT OR Apache-2.0, windows-sys uses
+MIT OR Apache-2.0. MinHook's Rust dependency tracing uses MIT.

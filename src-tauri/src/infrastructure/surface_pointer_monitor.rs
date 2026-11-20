@@ -83,6 +83,7 @@ mod platform {
 
     static LISTENERS: OnceLock<Mutex<HashMap<PointerMonitorOwner, Listener>>> = OnceLock::new();
     static MONITOR_WORKER: OnceLock<Mutex<Option<MonitorWorker>>> = OnceLock::new();
+    static HAS_LISTENERS: AtomicBool = AtomicBool::new(false);
 
     fn listeners() -> &'static Mutex<HashMap<PointerMonitorOwner, Listener>> {
         LISTENERS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -101,16 +102,18 @@ mod platform {
             return Err(PointerMonitorError::RegisterRawInput);
         }
         ensure_worker()?;
-        listeners()
+        let mut guard = listeners()
             .lock()
-            .map_err(|_| PointerMonitorError::LockPoisoned)?
-            .insert(
-                owner,
-                Listener {
-                    internal_surface_roots: internal_surface_roots.clone(),
-                    callback: Some(Box::new(callback)),
-                },
-            );
+            .map_err(|_| PointerMonitorError::LockPoisoned)?;
+        guard.insert(
+            owner,
+            Listener {
+                internal_surface_roots: internal_surface_roots.clone(),
+                callback: Some(Box::new(callback)),
+            },
+        );
+        HAS_LISTENERS.store(true, Ordering::Release);
+        drop(guard);
         debug_qa::trace!(format!(
             "outside pointer monitor start owner={owner:?} internal_roots={internal_surface_roots:x?} backend=RawInput pass_through=true"
         ));
@@ -118,18 +121,21 @@ mod platform {
     }
 
     pub fn stop(owner: PointerMonitorOwner) -> Result<(), PointerMonitorError> {
-        listeners()
+        let mut guard = listeners()
             .lock()
-            .map_err(|_| PointerMonitorError::LockPoisoned)?
-            .remove(&owner);
+            .map_err(|_| PointerMonitorError::LockPoisoned)?;
+        guard.remove(&owner);
+        HAS_LISTENERS.store(!guard.is_empty(), Ordering::Release);
         Ok(())
     }
 
     pub fn stop_all() -> Result<(), PointerMonitorError> {
-        listeners()
+        let mut guard = listeners()
             .lock()
-            .map_err(|_| PointerMonitorError::LockPoisoned)?
-            .clear();
+            .map_err(|_| PointerMonitorError::LockPoisoned)?;
+        guard.clear();
+        HAS_LISTENERS.store(false, Ordering::Release);
+        drop(guard);
         let mut slot = worker_slot()
             .lock()
             .map_err(|_| PointerMonitorError::LockPoisoned)?;
@@ -319,7 +325,7 @@ mod platform {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if message == WM_INPUT {
+        if message == WM_INPUT && HAS_LISTENERS.load(Ordering::Acquire) {
             dispatch_raw_input(lparam as HRAWINPUT);
             return DefWindowProcW(window, message, wparam, lparam);
         }
@@ -368,14 +374,22 @@ mod platform {
         {
             return None;
         }
+        const STACK_WORDS: usize = 16;
         let word_count = usize::try_from(byte_count)
             .ok()?
             .div_ceil(size_of::<usize>());
-        let mut storage = vec![0usize; word_count];
+        let mut stack_storage = [0usize; STACK_WORDS];
+        let mut heap_storage = Vec::new();
+        let storage_ptr = if word_count <= STACK_WORDS {
+            stack_storage.as_mut_ptr()
+        } else {
+            heap_storage.resize(word_count, 0);
+            heap_storage.as_mut_ptr()
+        };
         let copied = GetRawInputData(
             raw_handle,
             RID_INPUT,
-            storage.as_mut_ptr().cast(),
+            storage_ptr.cast(),
             &mut byte_count,
             header_size,
         );
@@ -385,7 +399,7 @@ mod platform {
         {
             return None;
         }
-        let raw = &*storage.as_ptr().cast::<RAWINPUT>();
+        let raw = &*storage_ptr.cast::<RAWINPUT>();
         if raw.header.dwType != RIM_TYPEMOUSE {
             return None;
         }

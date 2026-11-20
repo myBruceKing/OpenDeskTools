@@ -6,6 +6,7 @@ import { GeneralPage } from "../pages/general/GeneralPage";
 import { HotkeysPage } from "../pages/hotkeys/HotkeysPage";
 import { OverviewPage } from "../pages/overview/OverviewPage";
 import { QuickLaunchPage } from "../pages/quick-launch/QuickLaunchPage";
+import { RemoteVoicePage } from "../pages/remote-voice/RemoteVoicePage";
 import { ThemePage } from "../pages/theme/ThemePage";
 import { overviewClient } from "./overviewClient";
 import {
@@ -23,7 +24,7 @@ import {
 } from "./themeRuntime";
 import { useThemeController } from "./useThemeController";
 
-const routeIds: AppRoute[] = ["overview", "hotkeys", "quickLaunch", "clipboard", "captureQr", "floatingTheme", "general"];
+const routeIds: AppRoute[] = ["overview", "hotkeys", "quickLaunch", "clipboard", "captureQr", "remoteVoice", "floatingTheme", "general"];
 
 function ClipboardRoute() {
   const clipboard = useClipboardController();
@@ -105,7 +106,6 @@ function App() {
       .then((stop) => {
         if (active) {
           unsubscribe = stop;
-          void refreshOverview();
         } else {
           stop();
         }
@@ -126,7 +126,10 @@ function App() {
     }
     setRoute(routeId);
     window.history.replaceState(null, "", `#${routeId}`);
-  }, [route]);
+    if (routeId === "overview") {
+      void refreshOverview();
+    }
+  }, [refreshOverview, route]);
 
   const page = route;
 
@@ -140,6 +143,8 @@ function App() {
         return <QuickLaunchPage />;
       case "captureQr":
         return <CaptureQrPage />;
+      case "remoteVoice":
+        return <RemoteVoicePage />;
       case "floatingTheme":
         return (
           <ThemePage

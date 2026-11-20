@@ -35,14 +35,14 @@ trait DataDirectoryRegistry: Send + Sync {
 /// Serializes access to the per-user data-root preference.
 pub struct DataDirectoryPreference {
     registry: Arc<dyn DataDirectoryRegistry>,
-    lock: Mutex<()>,
+    lock: Arc<Mutex<()>>,
 }
 
 impl Clone for DataDirectoryPreference {
     fn clone(&self) -> Self {
         Self {
             registry: Arc::clone(&self.registry),
-            lock: Mutex::new(()),
+            lock: Arc::clone(&self.lock),
         }
     }
 }
@@ -63,7 +63,7 @@ impl DataDirectoryPreference {
         let registry: Arc<dyn DataDirectoryRegistry> = Arc::new(NoopDataDirectoryRegistry);
         Self {
             registry,
-            lock: Mutex::new(()),
+            lock: Arc::new(Mutex::new(())),
         }
     }
 

@@ -26,7 +26,7 @@
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: var(--z-index-toast);
+  z-index: var(--z-tooltip);
   max-width: min(360px, calc(100vw - 40px));
   display: flex;
   gap: 9px;
@@ -35,7 +35,7 @@
   border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-card);
   background: var(--surface-card);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-tooltip);
   color: var(--text-primary);
   font-size: var(--font-size-secondary);
   line-height: var(--line-height-body);

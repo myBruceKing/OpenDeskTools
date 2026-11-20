@@ -107,7 +107,7 @@
 .status {
   padding: 8px 10px;
   border: var(--border-width) solid color-mix(in srgb, var(--status-danger) 42%, var(--border-default));
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-button);
   background: color-mix(in srgb, var(--status-danger) 10%, var(--surface-card));
   color: var(--status-danger);
   font-size: var(--font-size-body);

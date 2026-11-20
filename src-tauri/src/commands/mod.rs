@@ -9,6 +9,7 @@ pub mod hotkey;
 pub mod overview;
 pub mod qr;
 pub mod quick_launch;
+pub mod remote_voice;
 pub mod theme;
 
 #[cfg(windows)]

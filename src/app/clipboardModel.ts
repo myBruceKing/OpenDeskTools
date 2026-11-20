@@ -652,6 +652,26 @@ export function normalizeClipboardCommandError(value: unknown): ClipboardCommand
     clipboard_files_unavailable: {
       message: "一个或多个原文件已不存在，无法复制或输入。",
       retryable: false
+    },
+    invalid_clipboard_settings: {
+      message: "剪贴板设置无效，请检查保留天数、最大数量或敏感规则正则。",
+      retryable: false
+    },
+    clipboard_monitoring_unavailable: {
+      message: "剪贴板监听服务暂不可用，请稍后重试。",
+      retryable: true
+    },
+    clipboard_monitoring_persistence_failed: {
+      message: "剪贴板监听状态保存失败，请稍后重试。",
+      retryable: true
+    },
+    clipboard_monitoring_rollback_failed: {
+      message: "剪贴板监听状态回滚失败，建议重启应用后重试。",
+      retryable: true
+    },
+    clipboard_history_empty: {
+      message: "当前没有可用的剪贴板历史记录。",
+      retryable: false
     }
   };
   const presentation = known[code];

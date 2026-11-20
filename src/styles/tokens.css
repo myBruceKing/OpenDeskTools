@@ -68,6 +68,7 @@
   --clipboard-settings-height: clamp(146px, 14.6484vw, 158px);
 
   --shadow-none: none;
+  --z-dropdown: 9000;
   --motion-duration-fast: 120ms;
   --motion-duration-standard: 140ms;
   --motion-duration-emphasized: 160ms;

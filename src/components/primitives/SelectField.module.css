@@ -1,0 +1,94 @@
+.selectRoot {
+  min-width: 0;
+  width: 100%;
+  display: flex;
+}
+
+.nativeSelect {
+  display: none;
+}
+
+.trigger {
+  composes: fieldWrap from "./Field.module.css";
+  width: 100%;
+  justify-content: space-between;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.trigger:hover:not(:disabled),
+.trigger[aria-expanded="true"] {
+  border-color: var(--border-accent);
+}
+
+.trigger:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-disabled);
+  cursor: default;
+}
+
+.value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron,
+.check {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.popup {
+  position: fixed;
+  z-index: var(--z-dropdown);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-button);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  box-shadow: var(--shadow-tooltip);
+}
+
+.option {
+  min-width: 0;
+  min-height: var(--control-height-inline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: calc(var(--radius-button) - var(--space-1));
+  cursor: pointer;
+}
+
+.option > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.active {
+  background: var(--surface-row-selected);
+}
+
+.selected {
+  color: var(--accent-link);
+}
+
+.option[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.check {
+  width: 16px;
+}

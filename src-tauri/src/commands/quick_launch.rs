@@ -179,7 +179,7 @@ pub async fn get_quick_launch_icon(
     .map(Response::new)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn select_quick_launch_app() -> Result<Option<String>, QuickLaunchCommandError> {
     #[cfg(windows)]
     {

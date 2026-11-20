@@ -467,6 +467,7 @@ function SettingsPanel({
   const [historyReuseStrategy, setHistoryReuseStrategy] = useState(viewModel.settings.historyReuseStrategy ?? "使用后移到最前");
   const [sensitiveRules, setSensitiveRules] = useState(viewModel.settings.sensitiveRules ?? "");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const persistedSettingsKey = [
     viewModel.settings.retentionDays ?? "30 天",
     viewModel.settings.maxItems ?? "100",
@@ -488,18 +489,19 @@ function SettingsPanel({
   }, [persistedSettingsKey]);
 
   const save = async () => {
+    setValidationError(null);
     const numericMaxItems = Number(maxItems);
     const parsedRetention = retentionDays === "永久保留" ? null : Number(retentionDays.replace(" 天", ""));
     if (!Number.isInteger(numericMaxItems) || numericMaxItems < 10 || numericMaxItems > 1000) {
-      setFeedback("最大历史数量应为 10 至 1000 项。");
+      setValidationError("最大历史数量应为 10 至 1000 项。");
       return;
     }
     if (parsedRetention !== null && ![7, 30, 90, 365].includes(parsedRetention)) {
-      setFeedback("请选择支持的保留时间。");
+      setValidationError("请选择支持的保留时间。");
       return;
     }
     if (!onUpdateSettings) {
-      setFeedback("剪贴板设置服务暂不可用。");
+      setValidationError("剪贴板设置服务暂不可用。");
       return;
     }
     const saved = await onUpdateSettings({
@@ -519,7 +521,7 @@ function SettingsPanel({
           <SectionTitle>剪贴板设置</SectionTitle>
           <label className={styles.formRow}>
             <span>保留天数</span>
-            <SelectField value={retentionDays} disabled={pending} onChange={(event) => setRetentionDays(event.target.value)}>
+            <SelectField aria-label="保留天数" value={retentionDays} disabled={pending} onChange={(event) => setRetentionDays(event.target.value)}>
               <option>7 天</option>
               <option>30 天</option>
               <option>90 天</option>
@@ -547,7 +549,7 @@ function SettingsPanel({
           </label>
           <label className={styles.formRowWide}>
             <span>复用历史项</span>
-            <SelectField value={historyReuseStrategy} disabled={pending} onChange={(event) => setHistoryReuseStrategy(event.target.value)}>
+            <SelectField aria-label="复用历史项" value={historyReuseStrategy} disabled={pending} onChange={(event) => setHistoryReuseStrategy(event.target.value)}>
               <option>使用后移到最前</option>
               <option>使用后保持位置</option>
             </SelectField>
@@ -570,7 +572,9 @@ function SettingsPanel({
         </div>
       </ThreeColumn>
       <div className={styles.settingsFooter}>
-        {(feedbackMessage ?? feedback) && <span role="status">{feedbackMessage ?? feedback}</span>}
+        {(validationError ?? feedbackMessage ?? feedback) && (
+          <span role="status">{validationError ?? feedbackMessage ?? feedback}</span>
+        )}
         <Button variant="primary" disabled={pending} onClick={() => void save()}>
           {pending ? "正在保存" : "保存剪贴板设置"}
         </Button>
@@ -596,23 +600,26 @@ export function ClipboardPage({
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(viewModel.items[0]?.id ?? null);
 
-  const items = useMemo(
-    () =>
-      viewModel.items
-        .filter((item) => {
-          if (filter === "text" && item.displayCategory !== "text") {
-            return false;
-          }
-          if (filter === "image" && item.displayCategory !== "image") {
-            return false;
-          }
-          if (filter === "favorite" && !item.favorite) {
-            return false;
-          }
-          return `${item.title} ${item.preview} ${item.sourceApp}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
-        }),
-    [filter, query, viewModel.items]
-  );
+  const items = useMemo(() => {
+    const normalizedQuery = query.toLocaleLowerCase();
+    return viewModel.items.filter((item) => {
+      if (filter === "text" && item.displayCategory !== "text") {
+        return false;
+      }
+      if (filter === "image" && item.displayCategory !== "image") {
+        return false;
+      }
+      if (filter === "favorite" && !item.favorite) {
+        return false;
+      }
+      if (!normalizedQuery) {
+        return true;
+      }
+      return `${item.title} ${item.preview} ${item.sourceApp}`
+        .toLocaleLowerCase()
+        .includes(normalizedQuery);
+    });
+  }, [filter, query, viewModel.items]);
 
   const selectedItem = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
   const imagePreview = useClipboardImagePreview(

@@ -5,12 +5,17 @@ use thiserror::Error;
 
 const OPEN_CLIPBOARD_SURFACE_AFTER_MS: &str = "--qa-open-clipboard-surface-after-ms";
 const SCREENSHOT_PROBE: &str = "--qa-screenshot-probe";
+const REMOTE_VOICE_FIXTURE: &str = "--qa-remote-voice-fixture";
+const SHOW_MAIN_WINDOW: &str = "--qa-show-main-window";
+const MINIMUM_MAIN_WINDOW: &str = "--qa-minimum-main-window";
 const MAX_QA_DELAY_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DebugQaOptions {
     pub open_clipboard_surface_after: Option<Duration>,
     pub screenshot_probe: bool,
+    pub show_main_window: bool,
+    pub minimum_main_window: bool,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -23,6 +28,12 @@ pub enum DebugQaArgumentError {
     DuplicateDelay,
     #[error("{SCREENSHOT_PROBE} may only be provided once")]
     DuplicateScreenshotProbe,
+    #[error("{REMOTE_VOICE_FIXTURE} requires empty, missing-route, connect-error, long-text, receiving, read-error or loading; provide it once using =")]
+    InvalidRemoteVoiceFixture,
+    #[error("{SHOW_MAIN_WINDOW} may only be provided once")]
+    DuplicateShowMainWindow,
+    #[error("{MINIMUM_MAIN_WINDOW} may only be provided once")]
+    DuplicateMinimumMainWindow,
     #[error(
         "{OPEN_CLIPBOARD_SURFACE_AFTER_MS} must be an integer from 0 through {MAX_QA_DELAY_MS}"
     )]
@@ -43,7 +54,58 @@ fn parse_with_build_mode(
     let _executable = arguments.next();
     let mut delay = None;
     let mut screenshot_probe = false;
+    let mut remote_voice_fixture = false;
+    let mut show_main_window = false;
+    let mut minimum_main_window = false;
     while let Some(argument) = arguments.next() {
+        if argument == MINIMUM_MAIN_WINDOW {
+            if !debug_enabled {
+                return Err(DebugQaArgumentError::UnavailableInRelease);
+            }
+            if minimum_main_window {
+                return Err(DebugQaArgumentError::DuplicateMinimumMainWindow);
+            }
+            minimum_main_window = true;
+            continue;
+        }
+        if argument == SHOW_MAIN_WINDOW {
+            if !debug_enabled {
+                return Err(DebugQaArgumentError::UnavailableInRelease);
+            }
+            if show_main_window {
+                return Err(DebugQaArgumentError::DuplicateShowMainWindow);
+            }
+            show_main_window = true;
+            continue;
+        }
+        if argument
+            .to_str()
+            .is_some_and(|value| value.starts_with(REMOTE_VOICE_FIXTURE))
+        {
+            if !debug_enabled {
+                return Err(DebugQaArgumentError::UnavailableInRelease);
+            }
+            let valid = argument
+                .to_str()
+                .and_then(|value| value.strip_prefix("--qa-remote-voice-fixture="))
+                .is_some_and(|value| {
+                    matches!(
+                        value,
+                        "empty"
+                            | "missing-route"
+                            | "connect-error"
+                            | "long-text"
+                            | "receiving"
+                            | "read-error"
+                            | "loading"
+                    )
+                });
+            if !valid || remote_voice_fixture {
+                return Err(DebugQaArgumentError::InvalidRemoteVoiceFixture);
+            }
+            remote_voice_fixture = true;
+            continue;
+        }
         if argument == SCREENSHOT_PROBE {
             if !debug_enabled {
                 return Err(DebugQaArgumentError::UnavailableInRelease);
@@ -83,6 +145,8 @@ fn parse_with_build_mode(
     Ok(DebugQaOptions {
         open_clipboard_surface_after: delay,
         screenshot_probe,
+        show_main_window,
+        minimum_main_window,
     })
 }
 
@@ -141,6 +205,62 @@ pub fn trace_path() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_voice_fixtures_are_explicit_and_unavailable_in_release() {
+        assert!(
+            parse_with_build_mode(args(&[MINIMUM_MAIN_WINDOW]), true)
+                .unwrap()
+                .minimum_main_window
+        );
+        assert_eq!(
+            parse_with_build_mode(args(&[MINIMUM_MAIN_WINDOW]), false),
+            Err(DebugQaArgumentError::UnavailableInRelease)
+        );
+        assert_eq!(
+            parse_with_build_mode(args(&[MINIMUM_MAIN_WINDOW, MINIMUM_MAIN_WINDOW]), true),
+            Err(DebugQaArgumentError::DuplicateMinimumMainWindow)
+        );
+        assert!(
+            parse_with_build_mode(args(&[SHOW_MAIN_WINDOW]), true)
+                .unwrap()
+                .show_main_window
+        );
+        assert_eq!(
+            parse_with_build_mode(args(&[SHOW_MAIN_WINDOW]), false),
+            Err(DebugQaArgumentError::UnavailableInRelease)
+        );
+        for mode in [
+            "empty",
+            "missing-route",
+            "connect-error",
+            "long-text",
+            "receiving",
+            "read-error",
+            "loading",
+        ] {
+            let option = format!("--qa-remote-voice-fixture={mode}");
+            assert!(parse_with_build_mode(args(&[&option]), true).is_ok());
+            assert_eq!(
+                parse_with_build_mode(args(&[&option]), false),
+                Err(DebugQaArgumentError::UnavailableInRelease)
+            );
+        }
+        assert_eq!(
+            parse_with_build_mode(args(&["--qa-remote-voice-fixture=unknown"]), true),
+            Err(DebugQaArgumentError::InvalidRemoteVoiceFixture)
+        );
+        assert_eq!(
+            parse_with_build_mode(
+                args(&[
+                    "--qa-remote-voice-fixture=empty",
+                    "--qa-remote-voice-fixture=long-text"
+                ]),
+                true
+            ),
+            Err(DebugQaArgumentError::InvalidRemoteVoiceFixture)
+        );
+    }
 
     fn args(values: &[&str]) -> Vec<OsString> {
         std::iter::once(OsString::from("open-desk-tools.exe"))

@@ -138,6 +138,12 @@ function readyState(overrides: Partial<ClipboardControllerState> = {}): Clipboar
 }
 
 describe("ClipboardPage", () => {
+  it("names both visible settings comboboxes using their actual field labels", async () => {
+    await render(readyState());
+    const fields = [...host.querySelectorAll<HTMLButtonElement>('[role="combobox"]')];
+    expect(fields.map((field) => field.getAttribute("aria-label"))).toEqual(["保留天数", "复用历史项"]);
+    expect(fields.every((field) => field.tagName === "BUTTON")).toBe(true);
+  });
   let host: HTMLDivElement;
   let root: Root;
   const onSetFavorite = vi.fn();

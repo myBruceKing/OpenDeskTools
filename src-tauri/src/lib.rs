@@ -234,11 +234,21 @@ pub fn run() {
                 )
             })?;
             configure_main_window(&window)?;
+            #[cfg(debug_assertions)]
+            if qa_options.minimum_main_window {
+                window.set_size(tauri::LogicalSize::new(
+                    infrastructure::windowing::MIN_WIDTH as f64,
+                    infrastructure::windowing::MIN_HEIGHT as f64,
+                ))?;
+            }
             // The main window ships hidden (`visible: false`) so a login
             // autostart launch stays silent in the tray. A normal launch
             // reveals it explicitly unless the user asked to start
             // minimized, avoiding a startup flash either way.
-            if !autostart_launch && !start_minimized {
+            let show_main_window = !autostart_launch && !start_minimized;
+            #[cfg(debug_assertions)]
+            let show_main_window = show_main_window || qa_options.show_main_window;
+            if show_main_window {
                 if let Err(error) = window.show() {
                     eprintln!("failed to reveal the main window on launch: {error}");
                 }
@@ -255,6 +265,19 @@ pub fn run() {
             schedule_debug_qa(app.handle(), qa_options);
             #[cfg(not(debug_assertions))]
             let _ = qa_options;
+            let remote_app = app.handle().clone();
+            if let Err(error) = runtime_state.remote_voice().initialize(Arc::new(move |event| {
+                match event {
+                    infrastructure::remote_voice::RemoteEvent::Changed => {
+                        remote_app.emit("remote-voice://changed", ()).map_err(|error| error.to_string())
+                    }
+                    infrastructure::remote_voice::RemoteEvent::Action(action) => {
+                        hotkey_action_controller::queue_remote_action(&remote_app, action)
+                    }
+                }
+            })) {
+                eprintln!("remote voice module unavailable; the toolbox will continue: {error}");
+            }
             startup_watchdog.complete();
             Ok(())
         })
@@ -279,6 +302,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::capture::capture_screenshot,
             commands::capture::pin_latest_image,
+            commands::remote_voice::get_remote_voice_snapshot,
+            commands::remote_voice::refresh_remote_voice_devices,
+            commands::remote_voice::update_remote_voice_settings,
+            commands::remote_voice::connect_remote_voice,
+            commands::remote_voice::disconnect_remote_voice,
+            commands::remote_voice::arm_remote_voice_audio_capture,
+            commands::remote_voice::cancel_remote_voice_audio_capture,
+            commands::remote_voice::save_remote_voice_audio_capture,
             commands::clipboard::get_clipboard_history,
             commands::clipboard::set_clipboard_monitoring,
             commands::clipboard::update_clipboard_settings,

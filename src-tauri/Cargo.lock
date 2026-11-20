@@ -2171,6 +2171,7 @@ dependencies = [
  "regex",
  "rfd",
  "rusqlite",
+ "sayall-atvv",
  "serde",
  "serde_json",
  "sha2",
@@ -2180,6 +2181,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "windows",
+ "windows-future",
  "windows-sys 0.59.0",
 ]
 
@@ -2676,6 +2678,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "sayall-atvv"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

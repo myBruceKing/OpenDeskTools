@@ -81,6 +81,10 @@ namespace OpenDeskTools.VisualQa
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool ShowWindow(IntPtr window, int command);
 
         [DllImport("user32.dll")]
@@ -258,21 +262,24 @@ function Invoke-PrintWindowCapture {
 function Invoke-ScreenCapture {
     param(
         [IntPtr]$Window,
-        [pscustomobject]$Bounds,
         [int]$ProcessId
     )
 
     [void](Assert-TargetWindowIdentity -ProcessId $ProcessId -Window $Window)
-    [void][OpenDeskTools.VisualQa.NativeWindow]::ShowWindow(
-        $Window,
-        [OpenDeskTools.VisualQa.NativeWindow]::ShowRestore
-    )
+    if ([OpenDeskTools.VisualQa.NativeWindow]::IsIconic($Window)) {
+        [void][OpenDeskTools.VisualQa.NativeWindow]::ShowWindow(
+            $Window,
+            [OpenDeskTools.VisualQa.NativeWindow]::ShowRestore
+        )
+    }
     [void][OpenDeskTools.VisualQa.NativeWindow]::SetForegroundWindow($Window)
     Start-Sleep -Milliseconds 250
     if ([OpenDeskTools.VisualQa.NativeWindow]::GetForegroundWindow() -ne $Window) {
         throw "Target window could not be confirmed as the foreground window."
     }
     [void](Assert-TargetWindowIdentity -ProcessId $ProcessId -Window $Window)
+
+    $Bounds = Get-CaptureRect -Window $Window
 
     $bitmap = $null
     $graphics = $null
@@ -300,7 +307,7 @@ function Invoke-ScreenCapture {
             }
         }
         [void](Assert-TargetWindowIdentity -ProcessId $ProcessId -Window $Window)
-        $result = $bitmap
+        $result = [pscustomobject]@{ Bitmap = $bitmap; Bounds = $Bounds }
         $bitmap = $null
         return $result
     }
@@ -313,10 +320,12 @@ function Invoke-ScreenCapture {
 }
 
 $targetWindow = Get-TargetWindow -ProcessId $TargetProcessId
-[void][OpenDeskTools.VisualQa.NativeWindow]::ShowWindow(
-    $targetWindow.Handle,
-    [OpenDeskTools.VisualQa.NativeWindow]::ShowRestore
-)
+if ([OpenDeskTools.VisualQa.NativeWindow]::IsIconic($targetWindow.Handle)) {
+    [void][OpenDeskTools.VisualQa.NativeWindow]::ShowWindow(
+        $targetWindow.Handle,
+        [OpenDeskTools.VisualQa.NativeWindow]::ShowRestore
+    )
+}
 Start-Sleep -Milliseconds 100
 $captureBounds = Get-CaptureRect -Window $targetWindow.Handle
 $captureMethod = $Mode
@@ -340,10 +349,11 @@ if ($Mode -in @("Auto", "PrintWindow")) {
 if ($null -eq $capturedBitmap) {
     $screenCaptureArguments = @{
         Window = $targetWindow.Handle
-        Bounds = $captureBounds
         ProcessId = $targetWindow.ProcessId
     }
-    $capturedBitmap = Invoke-ScreenCapture @screenCaptureArguments
+    $screenCapture = Invoke-ScreenCapture @screenCaptureArguments
+    $capturedBitmap = $screenCapture.Bitmap
+    $captureBounds = $screenCapture.Bounds
     $captureMethod = "Screen"
 }
 

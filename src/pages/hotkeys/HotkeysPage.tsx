@@ -108,7 +108,7 @@ export function HotkeysPage({ onSnapshotChanged }: { onSnapshotChanged: () => Pr
   }, []);
 
   useEffect(() => {
-    if (editor === null && nativeCapture.status !== "idle") {
+    if (editor === null && nativeCapture.status !== "idle" && nativeCapture.status !== "fallback") {
       void nativeCapture.stop();
     }
   }, [editor, nativeCapture.status, nativeCapture.stop]);

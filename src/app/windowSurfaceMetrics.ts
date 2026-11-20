@@ -69,6 +69,9 @@ export function useWindowSurfaceMetricsTrace(
   trace: MetricTrace
 ) {
   useEffect(() => {
+    if (!import.meta.env.DEV) {
+      return;
+    }
     let frame = 0;
     const emit = (cause: "mounted" | "resized") => {
       const detail = collectWindowSurfaceMetrics(surfaceName, cause, windowRootRef.current);

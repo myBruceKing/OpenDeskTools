@@ -14,6 +14,55 @@ use crate::record_usage_success;
 
 const HOTKEY_ACTION_EVENT: &str = "hotkey://action";
 
+pub(crate) fn queue_remote_action<R: Runtime>(
+    app: &AppHandle<R>,
+    action: crate::infrastructure::remote_voice::RemoteAction,
+) -> Result<(), String> {
+    use crate::infrastructure::remote_voice::RemoteAction;
+    let action_id = match action {
+        RemoteAction::None | RemoteAction::Native => return Ok(()),
+        RemoteAction::WindowMoveHold => return Err("按住移屏由遥控器按下和松开控制。".to_owned()),
+        RemoteAction::ClipboardPanel => HotkeyActionId::ClipboardOpenPanel,
+        RemoteAction::Screenshot => HotkeyActionId::ScreenshotCapture,
+        RemoteAction::PinImage => HotkeyActionId::ClipboardPinImage,
+        RemoteAction::QrConvert => HotkeyActionId::ClipboardQrConvert,
+        RemoteAction::ToolMenu => HotkeyActionId::LauncherOpen,
+        RemoteAction::VolumeUp
+        | RemoteAction::VolumeDown
+        | RemoteAction::VolumeMute
+        | RemoteAction::ShowDesktop
+        | RemoteAction::SwitchWindow
+        | RemoteAction::Backspace
+        | RemoteAction::Enter
+        | RemoteAction::ArrowUp
+        | RemoteAction::ArrowDown
+        | RemoteAction::ArrowLeft
+        | RemoteAction::ArrowRight
+        | RemoteAction::ShutdownHold => {
+            return crate::infrastructure::remote_voice::system_actions::execute(
+                action,
+                &mut crate::infrastructure::remote_voice::system_actions::WindowsSystemActions,
+            );
+        }
+    };
+    let target = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(runtime) = target.try_state::<ApplicationRuntime>() else {
+            return;
+        };
+        // A remote click opens the menu until the usual outside-click/Esc close.
+        let _ = route_action(
+            &target,
+            &runtime,
+            action_id,
+            0,
+            HotkeyActionPhase::Pressed,
+            HotkeyBackend::Standard,
+        );
+    })
+    .map_err(|error| format!("遥控器动作无法切换到窗口线程：{error}"))
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum HotkeyActionPhase {

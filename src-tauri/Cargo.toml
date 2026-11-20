@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+sha2 = "0.10"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -29,6 +30,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 regex = "1.11"
 qrcodegen = "1.8.0"
 quircs = "0.10.3"
+sayall-atvv = { path = "../vendor/sayall-atvv" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -41,8 +43,11 @@ windows-sys = { version = "0.59", features = [
   "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Security_Authentication_Identity",
   "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
@@ -58,7 +63,11 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows = { version = "0.61.3", features = [
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
   "Foundation",
+  "Storage_Streams",
   "Graphics",
   "Graphics_Capture",
   "Graphics_DirectX",
@@ -69,11 +78,15 @@ windows = { version = "0.61.3", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_WinRT",
   "Win32_System_WinRT_Direct3D11",
   "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
 ] }
+windows-future = "0.2.1"

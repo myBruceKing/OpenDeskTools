@@ -25,6 +25,7 @@ pub mod popup_geometry;
 pub mod qr;
 pub mod qr_toast_surface_window;
 pub mod quick_launch;
+pub mod remote_voice;
 #[allow(dead_code)]
 pub mod screenshot;
 pub mod single_instance;

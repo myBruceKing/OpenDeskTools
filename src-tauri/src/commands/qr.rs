@@ -24,7 +24,7 @@ pub struct QrCommandErrorDto {
     retryable: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn convert_latest_clipboard_qr<R: Runtime>(
     app: AppHandle<R>,
     runtime: State<'_, ApplicationRuntime>,

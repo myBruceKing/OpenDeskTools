@@ -45,7 +45,8 @@ pub async fn get_overview_view_model(app: AppHandle) -> Result<OverviewViewModel
                     return build_view_model(
                         &runtime,
                         app.package_info().version.to_string(),
-                        runtime.autostart().is_enabled().unwrap_or(false),
+                        runtime.elevated_autostart().is_enabled()
+                            || runtime.autostart().is_enabled().unwrap_or(false),
                     );
                 }
             }

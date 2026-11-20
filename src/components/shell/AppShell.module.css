@@ -33,8 +33,8 @@
 .skinBackgroundImage {
   filter: blur(var(--skin-background-blur));
   transition:
-    filter var(--motion-duration-standard) var(--motion-easing-standard),
-    transform var(--motion-duration-standard) var(--motion-easing-standard);
+    filter var(--motion-duration-standard) ease,
+    transform var(--motion-duration-standard) ease;
 }
 
 .skinBackgroundShade {

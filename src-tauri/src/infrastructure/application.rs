@@ -5,6 +5,7 @@ use std::sync::{
     Arc,
 };
 
+use super::remote_voice::RemoteVoiceService;
 use tauri::{AppHandle, Manager, Runtime};
 use thiserror::Error;
 
@@ -45,6 +46,7 @@ pub enum ApplicationStatus {
 
 #[derive(Debug)]
 pub struct ApplicationRuntime {
+    remote_voice: RemoteVoiceService,
     storage: Arc<StorageService>,
     clipboard: Arc<ClipboardService>,
     clipboard_listener: ClipboardListenerManager,
@@ -125,6 +127,9 @@ pub enum DataDirectoryChangeError {
 }
 
 impl ApplicationRuntime {
+    pub(crate) fn remote_voice(&self) -> &RemoteVoiceService {
+        &self.remote_voice
+    }
     pub fn initialize<R: Runtime>(app: &AppHandle<R>) -> Result<Self, ApplicationRuntimeError> {
         let data_root_override = parse_data_dir_override(std::env::args_os())?;
         let data_directory = DataDirectoryPreference::for_system();
@@ -394,11 +399,14 @@ impl ApplicationRuntime {
         let qr = QrService::new(Arc::clone(&clipboard));
         let quick_launch = Arc::new(QuickLaunchService::initialize(Arc::clone(&storage))?);
         let usage_statistics = UsageStatisticsService::new(Arc::clone(&storage));
+        let remote_voice =
+            RemoteVoiceService::new(Arc::clone(&storage), keyboard_hook.as_ref().clone());
         let system_hotkeys =
             SystemHotkeyDisabler::for_system(Arc::clone(&storage) as Arc<dyn OwnedLettersStore>);
         let autostart = AutostartManager::for_system()?;
         let elevated_autostart = ElevatedAutostartManager::for_system()?;
         Ok(Self {
+            remote_voice,
             storage,
             clipboard,
             clipboard_listener,

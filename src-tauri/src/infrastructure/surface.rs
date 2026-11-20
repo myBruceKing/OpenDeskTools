@@ -650,16 +650,23 @@ fn trace_focus<A: SurfaceApi>(
     requirement: SurfaceInputTargetRequirement,
     stage: &'static str,
 ) {
-    let observed_thread = target.focus_thread_id.unwrap_or(target.top_thread_id);
-    let observed_focus = api.focused_window(observed_thread);
-    debug_qa::trace!(format!(
-        "surface input focus stage={stage} requirement={} target_top={:#x} captured_focus={:?} observed_focus={:?} observed_thread={}",
-        requirement.as_str(),
-        target.top_window,
-        target.focus_window.map(|window| format!("{window:#x}")),
-        observed_focus.map(|window| format!("{window:#x}")),
-        observed_thread
-    ));
+    #[cfg(debug_assertions)]
+    {
+        let observed_thread = target.focus_thread_id.unwrap_or(target.top_thread_id);
+        let observed_focus = api.focused_window(observed_thread);
+        debug_qa::trace!(format!(
+            "surface input focus stage={stage} requirement={} target_top={:#x} captured_focus={:?} observed_focus={:?} observed_thread={}",
+            requirement.as_str(),
+            target.top_window,
+            target.focus_window.map(|window| format!("{window:#x}")),
+            observed_focus.map(|window| format!("{window:#x}")),
+            observed_thread
+        ));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (api, target, requirement, stage);
+    }
 }
 
 #[cfg(windows)]

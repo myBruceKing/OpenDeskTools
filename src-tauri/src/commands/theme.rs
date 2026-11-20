@@ -90,14 +90,14 @@ pub struct ThemeUpdateResultDto {
     broadcast_warning: Option<ThemeBroadcastWarningDto>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_theme_preferences(
     runtime: State<'_, ApplicationRuntime>,
 ) -> Result<ThemeSnapshot, ThemeCommandErrorDto> {
     get_preferences(&runtime)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_theme_preferences(
     app: AppHandle,
     runtime: State<'_, ApplicationRuntime>,
@@ -154,7 +154,7 @@ pub async fn select_theme_background(
     })))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_theme_background(
     app: AppHandle,
     runtime: State<'_, ApplicationRuntime>,
@@ -170,7 +170,7 @@ pub fn remove_theme_background(
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_theme_background_image(
     runtime: State<'_, ApplicationRuntime>,
 ) -> Result<Response, ThemeCommandErrorDto> {

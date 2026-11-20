@@ -71,7 +71,13 @@ impl StorageService {
         let mut connection = Connection::open(&database_path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         run_migrations(&mut connection)?;
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS clipboard_history_file_path_idx
+                ON clipboard_history (file_path);",
+        )?;
 
         Ok(Self {
             data_root,

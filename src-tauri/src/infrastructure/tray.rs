@@ -45,6 +45,7 @@ pub struct WindowLifecycleRoute {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExitStep {
+    StopRemoteVoice,
     StopClipboardListener,
     StopCapture,
     StopKeyboardHook,
@@ -54,7 +55,8 @@ enum ExitStep {
     ExitApplication,
 }
 
-const EXIT_STEPS: [ExitStep; 7] = [
+const EXIT_STEPS: [ExitStep; 8] = [
+    ExitStep::StopRemoteVoice,
     ExitStep::StopClipboardListener,
     ExitStep::StopCapture,
     ExitStep::StopKeyboardHook,
@@ -253,6 +255,13 @@ fn exit_application_with_code<R: Runtime>(app: &AppHandle<R>, exit_code: i32) {
 
     for step in EXIT_STEPS {
         match step {
+            ExitStep::StopRemoteVoice => {
+                if let Some(runtime) = app.try_state::<ApplicationRuntime>() {
+                    if let Err(error) = runtime.remote_voice().shutdown() {
+                        eprintln!("failed to stop remote voice during exit: {error}");
+                    }
+                }
+            }
             ExitStep::StopClipboardListener => {
                 if let Some(runtime) = app.try_state::<ApplicationRuntime>() {
                     if let Err(error) = runtime.clipboard_listener().stop() {
@@ -415,6 +424,7 @@ mod tests {
         assert_eq!(
             EXIT_STEPS,
             [
+                ExitStep::StopRemoteVoice,
                 ExitStep::StopClipboardListener,
                 ExitStep::StopCapture,
                 ExitStep::StopKeyboardHook,

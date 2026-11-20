@@ -92,6 +92,7 @@ pub enum ClipboardPreviewDebugEventInput {
     SurfaceMetrics,
 }
 
+#[cfg(debug_assertions)]
 impl ClipboardPreviewDebugEventInput {
     const fn as_str(self) -> &'static str {
         match self {
@@ -112,8 +113,10 @@ impl ClipboardPreviewDebugEventInput {
     }
 }
 
+#[cfg(any(debug_assertions, test))]
 const MAX_CLIPBOARD_PREVIEW_DEBUG_DETAIL_BYTES: usize = 4_096;
 
+#[cfg(any(debug_assertions, test))]
 fn sanitize_clipboard_preview_debug_detail(detail: Option<String>) -> Option<String> {
     detail.map(|detail| {
         let mut sanitized =
@@ -229,7 +232,7 @@ pub struct ClipboardCommandErrorDto {
     retryable: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_clipboard_history(
     runtime: State<'_, ApplicationRuntime>,
     query: ClipboardHistoryQueryInput,
@@ -249,7 +252,7 @@ pub fn set_clipboard_monitoring(
         .map_err(map_monitoring_error)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_clipboard_settings(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardSettingsInput,
@@ -276,7 +279,7 @@ pub fn update_clipboard_settings(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_clipboard_history_favorite(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardFavoriteInput,
@@ -284,7 +287,7 @@ pub fn set_clipboard_history_favorite(
     set_favorite(&runtime, input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_clipboard_history_item(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardItemIdInput,
@@ -292,14 +295,14 @@ pub fn delete_clipboard_history_item(
     delete_item(&runtime, input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_unfavorite_clipboard_history(
     runtime: State<'_, ApplicationRuntime>,
 ) -> Result<ClipboardClearResultDto, ClipboardCommandErrorDto> {
     clear_unfavorite(&runtime)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_clipboard_history_image(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardItemIdInput,
@@ -307,7 +310,7 @@ pub fn get_clipboard_history_image(
     get_image(&runtime, input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_clipboard_history_text(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardTextUpdateInput,
@@ -315,7 +318,7 @@ pub fn update_clipboard_history_text(
     update_text(&runtime, input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_clipboard_history_source_icon(
     runtime: State<'_, ApplicationRuntime>,
     input: ClipboardItemIdInput,
@@ -452,18 +455,27 @@ pub fn close_clipboard_preview_surface(app: AppHandle) -> Result<(), ClipboardCo
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trace_clipboard_preview_debug(
     event: ClipboardPreviewDebugEventInput,
     record_id: Option<String>,
     detail: Option<String>,
 ) {
-    let record_id = record_id.and_then(|value| parse_id(&value).ok());
-    let detail = sanitize_clipboard_preview_debug_detail(detail);
-    debug_qa::trace!(format!(
-        "preview frontend event={} record_id={record_id:?} detail={detail:?}",
-        event.as_str(),
-    ));
+    // Release builds keep the command registered for IPC contract stability,
+    // but do no parsing or allocation for a trace that is compiled out.
+    #[cfg(debug_assertions)]
+    {
+        let record_id = record_id.and_then(|value| parse_id(&value).ok());
+        let detail = sanitize_clipboard_preview_debug_detail(detail);
+        debug_qa::trace!(format!(
+            "preview frontend event={} record_id={record_id:?} detail={detail:?}",
+            event.as_str(),
+        ));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (event, record_id, detail);
+    }
 }
 
 #[tauri::command]

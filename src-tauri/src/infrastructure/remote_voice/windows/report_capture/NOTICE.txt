@@ -1,0 +1,31 @@
+Report-layer protocol reference:
+GetSayAll/remote-mic-app-windows
+Revision: 96dbe78e0bca9442e457e17e073ab33c71377f81
+https://github.com/GetSayAll/remote-mic-app-windows
+Original contributors: the SayAll project and its contributors.
+Original reference protocol/agent source is GPL-3.0-only. The full license is retained
+in vendor/sayall-atvv/LICENSE at the OpenDeskTools repository root.
+
+Referenced source: hardware/RC003/helper/agent/rc003_agent.js and the device
+host/loader contracts in hardware/RC003/helper/src/main.rs.
+
+OpenDeskTools uses an independently implemented Rust native DLL in
+native/remote-input-agent. Exclusive mode captures the selected device's known
+keyboard usages, including voice, and temporarily clears their slots during
+the verified synchronous UMDF copy. It preserves unknown data and restores
+the source only when the successful call leaves the expected patched buffer.
+Application actions require a confirmed blocked report. Existing services
+own mapping and stop lifecycle; unbound remote keys have no native action
+while takeover is active. Other keyboards are outside the selected host.
+A bounded heartbeat lease stops observation without terminating the host.
+The Windows native adapter and reduced application integration are maintained
+inside OpenDeskTools; upstream host restart/device-recovery code is omitted.
+
+The native DLL uses pinned MinHook 0.9.0 with its bundled native engine.
+Original MIT/BSD notices are retained in native/remote-input-agent/licenses.
+Frida Gadget and JavaScript are no longer built or loaded by this integration.
+Previously loaded legacy components may remain resident until their host exits;
+their scripts are retired during migration and are not used for capture.
+
+This private local integration does not change the OpenDeskTools root license
+or establish approval for distributing a combined application.

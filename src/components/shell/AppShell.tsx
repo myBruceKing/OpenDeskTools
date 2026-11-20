@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Color24Regular,
+  Bluetooth24Regular,
   Home24Regular,
   Keyboard24Regular,
   QuestionCircle20Regular,
@@ -17,7 +18,7 @@ import brandMarkLightUrl from "../../assets/opendesktools-mark.svg";
 import { ClipboardWithLinesIcon } from "../icons/ClipboardWithLinesIcon";
 import styles from "./AppShell.module.css";
 
-export type AppRoute = "overview" | "hotkeys" | "quickLaunch" | "clipboard" | "captureQr" | "floatingTheme" | "general";
+export type AppRoute = "overview" | "hotkeys" | "quickLaunch" | "clipboard" | "captureQr" | "remoteVoice" | "floatingTheme" | "general";
 
 type AppShellProps = {
   serviceState: ServiceState;
@@ -35,6 +36,7 @@ const navItems = [
   { id: "quickLaunch", label: "悬浮与快速启动", icon: Rocket24Regular, enabled: true },
   { id: "clipboard", label: "剪贴板", icon: ClipboardWithLinesIcon, enabled: true },
   { id: "captureQr", label: "截图与二维码", icon: Screenshot24Regular, enabled: true },
+  { id: "remoteVoice", label: "遥控器与语音", icon: Bluetooth24Regular, enabled: true },
   { id: "floatingTheme", label: "主题", icon: Color24Regular, enabled: true },
   { id: "general", label: "常规", icon: Settings24Regular, enabled: true }
 ] as const;

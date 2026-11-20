@@ -1,0 +1,40 @@
+SayAll ATVV subset used by OpenDeskTools for a private local integration.
+
+Upstream: https://github.com/GetSayAll/remote-mic-app-windows
+Revision: 96dbe78e0bca9442e457e17e073ab33c71377f81
+Retrieved: 2026-10-29
+License: GPL-3.0-only; see LICENSE for the original license text.
+Copyright and contributors: the upstream SayAll project and its contributors.
+Original attribution and earlier reference sources: SOURCE-ATTRIBUTION.txt
+(one slash-separated key-name list uses commas for the source-check convention).
+
+Source subset from crates/sayall-core/src/:
+  adpcm.rs, atvv.rs, frame.rs, pcm.rs, pipeline.rs, voice.rs
+
+The standalone Cargo manifest and lib.rs expose only this protocol/decoder
+subset. The upstream application, Vue UI, tray, updater, macro system, and
+proprietary logo/icon assets are not included.
+
+Windows BLE, audio, and device-input integration is adapted in OpenDeskTools;
+the implementation references the same upstream revision of sayall-windows.
+The Raw Input device identification and button behavior reference its
+raw_input.rs and remote_target.rs; unrelated mapping/macro features are omitted.
+The spaced WeType Ctrl+Win input sequence references send_input.rs and its
+empirically validated HOLD_CHORD_EVENT_GAP (80 ms), including partial-failure
+key release behavior.
+The selected-device F5 attribution and down/up pairing policy references
+key_suppressor.rs; OpenDeskTools uses its existing KeyboardHookBroker rather
+than the separate upstream key-host application.
+It uses the existing OpenDeskTools application lifecycle and settings UI.
+
+Local extension (2026-11-03): GetCapabilitiesV10 accepts an interaction model
+instead of hardcoding HTT. OpenDeskTools keeps HTT (0x03) for hold mode and
+negotiates PTT (0x01) for button-driven tap-to-start/tap-to-stop. The initial
+on-request-only (0x00) experiment did not pass RC001 device acceptance.
+Protocol behavior was checked against the Google/Telink ATVV reference:
+https://android.googlesource.com/platform/hardware/telink/atv/refDesignRcu/+/86f501098fb4ba60954cb046201ffe43ca360c3e/application/audio/gl_audio.c
+
+This local experiment does not change the OpenDeskTools root license and does
+not represent a distribution approval. Retain these notices and evaluate the
+applicable distribution obligations separately before publishing a combined
+artifact.

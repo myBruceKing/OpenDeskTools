@@ -1,0 +1,11 @@
+[package]
+name = "sayall-atvv"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/GetSayAll/remote-mic-app-windows"
+description = "Selected SayAll ATVV protocol and voice decoding modules"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
