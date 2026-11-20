@@ -101,24 +101,26 @@ export class RemoteVoiceController {
   cancelAudioCapture = () => this.perform("audioCancel", () => this.client.cancelAudioCapture());
   saveAudioCapture = () => this.perform("audioSave", () => this.client.saveAudioCapture());
 
-  updateSettings = (patch: Partial<RemoteVoiceSettings>) => {
+  updateSettings = (patch: Partial<RemoteVoiceSettings>): Promise<boolean> => {
     const snapshot = this.state.snapshot;
-    if (!snapshot) return Promise.resolve();
+    if (!snapshot) return Promise.resolve(false);
     return this.perform("settings", () => this.client.updateSettings({ ...snapshot.settings, ...patch }));
   };
 
-  private async perform(pending: RemoteVoicePending, operation: () => Promise<RemoteVoiceSnapshot>) {
-    if (!this.active || this.state.status !== "ready" || this.state.pending) return;
+  private async perform(pending: RemoteVoicePending, operation: () => Promise<RemoteVoiceSnapshot>): Promise<boolean> {
+    if (!this.active || this.state.status !== "ready" || this.state.pending) return false;
     const session = this.session;
     const request = ++this.request;
     this.setState({ ...this.state, pending, error: null });
     try {
       const snapshot = await operation();
       if (this.isCurrent(session, request)) this.setState({ ...this.state, snapshot, pending: null });
+      return true;
     } catch (error: unknown) {
       if (this.isCurrent(session, request)) this.setState({
         ...this.state, pending: null, error: remoteVoiceErrorMessage(error)
       });
+      return false;
     } finally {
       if (this.isCurrent(session, request)) this.flushQueuedRefresh();
     }

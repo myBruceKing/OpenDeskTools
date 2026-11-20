@@ -165,7 +165,8 @@ export function ClipboardSurface({
   }, [deleteId, items, menu, previewId, state.viewModel.items]);
 
   const tracePreview = (event: ClipboardPreviewDebugEvent, recordId = previewIdRef.current) => {
-    if (!import.meta.env.DEV) {
+    const debugBuild = typeof __ODT_DEBUG_BUILD__ === "boolean" ? __ODT_DEBUG_BUILD__ : import.meta.env.DEV;
+    if (!debugBuild) {
       return;
     }
     void onTracePreviewDebug(event, recordId).catch((error) => {

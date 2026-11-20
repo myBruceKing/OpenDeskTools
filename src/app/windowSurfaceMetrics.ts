@@ -69,7 +69,8 @@ export function useWindowSurfaceMetricsTrace(
   trace: MetricTrace
 ) {
   useEffect(() => {
-    if (!import.meta.env.DEV) {
+    const debugBuild = typeof __ODT_DEBUG_BUILD__ === "boolean" ? __ODT_DEBUG_BUILD__ : import.meta.env.DEV;
+    if (!debugBuild) {
       return;
     }
     let frame = 0;

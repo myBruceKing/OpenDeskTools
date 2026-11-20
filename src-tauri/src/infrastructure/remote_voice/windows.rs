@@ -509,6 +509,7 @@ pub(super) fn run(
     let connection_probe: Arc<Mutex<Result<BluetoothLEDevice, String>>> =
         Arc::new(Mutex::new(Err("连接状态尚未初始化。".to_owned())));
     let probe_for_buttons = Arc::clone(&connection_probe);
+    let probe_shared = Arc::clone(&shared);
     let button_shared = Arc::clone(&shared);
     let button_sink = Arc::clone(&sink);
     let buttons_stop = Arc::clone(&stop);
@@ -517,18 +518,54 @@ pub(super) fn run(
         .name("remote-button-actions".to_owned())
         .spawn(move || {
             let apartment = Apartment::initialize();
+            let mut last_probe_retry: Option<Instant> = None;
+            let probe_stop = Arc::clone(&thread_stop);
             super::button_worker::run(
                 button_shared,
                 thread_stop,
                 button_sink,
                 button_receiver,
-                || {
+                move || {
                     apartment.as_ref().map_err(|error| error.clone())?;
-                    let probe = probe_for_buttons.lock().map_err(super::lock_error)?;
-                    let device: &BluetoothLEDevice =
-                        probe.as_ref().map_err(|error| error.clone())?;
-                    Ok(device.ConnectionStatus().map_err(api)?
-                        == BluetoothConnectionStatus::Connected)
+                    let current = {
+                        let probe = probe_for_buttons.lock().map_err(super::lock_error)?;
+                        probe
+                            .as_ref()
+                            .map_err(|error| error.clone())
+                            .and_then(|device| {
+                                Ok(device.ConnectionStatus().map_err(api)?
+                                    == BluetoothConnectionStatus::Connected)
+                            })
+                    };
+                    if current.is_ok() {
+                        return current;
+                    }
+                    // When voice is disabled, run_voice_lifecycle does not
+                    // refresh connection_probe. Lazily rebuild the BLE device
+                    // probe here so button holds and window-move recover after
+                    // a transient startup failure or Bluetooth reconnect.
+                    let voice_enabled = probe_shared
+                        .lock()
+                        .is_ok_and(|state| state.settings.voice_enabled);
+                    if voice_enabled
+                        || last_probe_retry.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                    {
+                        return current;
+                    }
+                    last_probe_retry = Some(Instant::now());
+                    let refreshed = BluetoothLEDevice::FromBluetoothAddressAsync(address)
+                        .map_err(api)
+                        .and_then(|operation| wait(operation, &probe_stop).map_err(String::from));
+                    let status = refreshed.as_ref().map_err(Clone::clone).and_then(|device| {
+                        Ok(device.ConnectionStatus().map_err(api)?
+                            == BluetoothConnectionStatus::Connected)
+                    });
+                    if let Ok(mut probe) = probe_for_buttons.lock() {
+                        if let Ok(old) = std::mem::replace(&mut *probe, refreshed) {
+                            let _ = old.Close();
+                        }
+                    }
+                    status
                 },
             );
         })

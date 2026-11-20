@@ -162,7 +162,6 @@ impl CaptureSession {
         let mut failures = 0usize;
         while self.retry_enabled() {
             let result = attempt();
-            let _ = self.sender.send(ButtonInput::ReportChannel(false));
             self.voice_f5.set_native_exclusive(false);
             if !self.retry_enabled() {
                 break;
@@ -347,7 +346,11 @@ impl CaptureSession {
             Ok(())
         })();
         self.voice_f5.observe_native_f5(false);
-        let _ = self.sender.send(ButtonInput::ReportSnapshot(Vec::new()));
+        // End the report channel instead of synthesizing an empty snapshot:
+        // switching the channel off cancels active holds while moving any
+        // still-held keys into the merger's blocked set so a reconnect cannot
+        // fire a duplicate press or restart a cancelled shutdown countdown.
+        let _ = self.sender.send(ButtonInput::ReportChannel(false));
         result
     }
 
@@ -1074,7 +1077,7 @@ mod tests {
         assert!(matches!(&events[0], ButtonInput::ReportChannel(true)));
         assert!(matches!(&events[1],ButtonInput::ReportSnapshot(keys) if keys.is_empty()));
         assert!(matches!(&events[2],ButtonInput::ReportSnapshot(keys) if keys == &["volume_up"]));
-        assert!(matches!(&events[3],ButtonInput::ReportSnapshot(keys) if keys.is_empty()));
+        assert!(matches!(&events[3], ButtonInput::ReportChannel(false)));
         let snapshot = service.snapshot().unwrap();
         assert_eq!(snapshot.runtime.last_button.as_deref(), Some("home"));
         assert_eq!(snapshot.report_capture.report_count, 2);
@@ -1127,9 +1130,10 @@ mod tests {
             .find(|m| m.button == "home")
             .unwrap()
             .action = RemoteAction::Native;
-        assert!(
-            matches!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(),ButtonInput::ReportSnapshot(keys) if keys.is_empty())
-        );
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ButtonInput::ReportChannel(false)
+        ));
         thread.join().unwrap();
         assert!(receiver.try_iter().next().is_none());
     }
@@ -1323,7 +1327,7 @@ mod tests {
         assert!(
             matches!(&events[1], ButtonInput::ReportSnapshot(buttons) if buttons == &["volume_up", "ok"])
         );
-        assert!(matches!(&events[2], ButtonInput::ReportSnapshot(buttons) if buttons.is_empty()));
+        assert!(matches!(&events[2], ButtonInput::ReportChannel(false)));
     }
 
     #[test]
@@ -1362,7 +1366,7 @@ mod tests {
         let events: Vec<_> = receiver.try_iter().collect();
         assert_eq!(events.len(), 1 + usize::from(armed));
         if armed { assert!(matches!(&events[0], ButtonInput::ReportChannel(true))); }
-        assert!(matches!(events.last().unwrap(), ButtonInput::ReportSnapshot(buttons) if buttons.is_empty()));
+        assert!(matches!(events.last().unwrap(), ButtonInput::ReportChannel(false)));
         }
     }
 

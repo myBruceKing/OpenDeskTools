@@ -97,7 +97,7 @@ export function RemoteVoicePage() {
             <p>请让目标编辑框使用微信输入法，并将“按住说话”快捷键设为 Ctrl+Win。遥控器按住时开始录音，松开后结束。</p>
             <p>在微信输入法中选择与虚拟输出配对的录音端。例如输出 CABLE Input，对应录音端 CABLE Output。这里的选择仅用于遥控器音频，不会替你修改输入法麦克风或系统默认设备。</p>
           </details>
-          <FieldRow label="音量增益"><RangeNumberField label="遥控器音量增益" min={0} max={24} unit="dB" value={settings?.gainDb ?? 0} disabled={busy || settings?.voiceEnabled === false} onChange={(gainDb) => void controller.updateSettings({ gainDb })} /></FieldRow>
+          <FieldRow label="音量增益"><RangeNumberField label="遥控器音量增益" min={0} max={24} unit="dB" value={settings?.gainDb ?? 0} disabled={busy || settings?.voiceEnabled === false} onChange={(gainDb) => controller.updateSettings({ gainDb })} /></FieldRow>
           <div className={styles.statusRow} role="status" aria-live="polite"><span>语音状态</span><strong>{remoteVoiceStatusLabel(snapshot)}</strong></div>
           {runtime?.lastError && runtime.connectionState !== "error" ? <InlineNotice variant="error" className={styles.message}>{runtime.lastError}</InlineNotice> : null}
           {showInputFeedback && inputState === "waiting" ? <InlineNotice variant="pending">正在等待输入法响应，识别与出字尚未确认。</InlineNotice> : null}
@@ -174,7 +174,7 @@ export function RemoteVoicePage() {
           ))}
         </div>
         <div className={styles.shutdownSettings}>
-          <FieldRow label="关机长按时长"><RangeNumberField label="关机长按时长" min={2} max={10} unit="秒" value={settings?.shutdownHoldSeconds ?? 3} disabled={busy} onChange={(shutdownHoldSeconds) => void controller.updateSettings({ shutdownHoldSeconds })} /></FieldRow>
+          <FieldRow label="关机长按时长"><RangeNumberField label="关机长按时长" min={2} max={10} unit="秒" value={settings?.shutdownHoldSeconds ?? 3} disabled={busy} onChange={(shutdownHoldSeconds) => controller.updateSettings({ shutdownHoldSeconds })} /></FieldRow>
           <p className={styles.note}>只有映射为“长按关机”的按键，持续按住满 {settings?.shutdownHoldSeconds ?? 3} 秒才会触发关机；提前松开、断开连接、停用遥控器模块，或更改按键映射和长按时长，会取消本次长按。</p>
         </div>
         <div className={styles.statusRow} role="status" aria-live="polite"><span>关机状态</span><strong>{runtime ? shutdownLabels[runtime.shutdownState] : "—"}</strong></div>

@@ -894,4 +894,26 @@ mod tests {
             previous_error
         );
     }
+
+    #[test]
+    fn reconnect_while_button_remains_held_blocks_duplicate_press_until_real_release() {
+        let mut merger = ButtonInputMerger::default();
+        assert!(merger.set_report_channel(true));
+        assert_eq!(
+            merger.report_snapshot(vec!["menu"]),
+            vec![("menu", true, None)]
+        );
+
+        // Disconnect closes the report channel while "menu" is still held.
+        assert!(merger.set_report_channel(false));
+        assert!(merger.set_report_channel(true));
+        // Still-held key reported after reconnect must NOT re-trigger a press.
+        assert!(merger.report_snapshot(vec!["menu"]).is_empty());
+        // Only after a real empty snapshot (release) can a new press fire.
+        assert!(merger.report_snapshot(Vec::new()).is_empty());
+        assert_eq!(
+            merger.report_snapshot(vec!["menu"]),
+            vec![("menu", true, None)]
+        );
+    }
 }

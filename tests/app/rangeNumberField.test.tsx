@@ -92,6 +92,47 @@ describe("RangeNumberField", () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(number.value).toBe("24");
   });
+
+  it("reverts to the persisted value and allows retry when async save fails", async () => {
+    const onChange = vi.fn<(_: number) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await act(async () => {
+      root.render(
+        <RangeNumberField
+          label="关机长按时长"
+          value={3}
+          min={2}
+          max={10}
+          unit="秒"
+          onChange={onChange}
+        />
+      );
+    });
+
+    const number = host.querySelector('[aria-label="关机长按时长数值"]') as HTMLInputElement;
+    await act(async () => {
+      number.focus();
+      setInputValue(number, "10");
+      number.dispatchEvent(new Event("input", { bubbles: true }));
+      number.dispatchEvent(new Event("change", { bubbles: true }));
+      number.blur();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(10);
+    expect(number.value).toBe("3");
+
+    await act(async () => {
+      number.focus();
+      setInputValue(number, "10");
+      number.dispatchEvent(new Event("input", { bubbles: true }));
+      number.dispatchEvent(new Event("change", { bubbles: true }));
+      number.blur();
+    });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenLastCalledWith(10);
+  });
 });
 
 function setInputValue(input: HTMLInputElement, value: string) {

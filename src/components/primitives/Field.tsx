@@ -39,7 +39,7 @@ type RangeNumberFieldProps = {
   max: number;
   unit: string;
   disabled?: boolean;
-  onChange: (value: number) => void;
+  onChange: (value: number) => void | boolean | Promise<void | boolean>;
 };
 
 export function RangeNumberField({
@@ -53,9 +53,13 @@ export function RangeNumberField({
 }: RangeNumberFieldProps) {
   const [draft, setDraft] = useState(String(value));
   const [rangeValue, setRangeValue] = useState(value);
+  const latestValueRef = useRef(value);
   const pendingValueRef = useRef(value);
   const lastCommittedValueRef = useRef(value);
   const cancellingDraftRef = useRef(false);
+  const commitSeqRef = useRef(0);
+
+  latestValueRef.current = value;
 
   useEffect(() => {
     setDraft(String(value));
@@ -81,7 +85,32 @@ export function RangeNumberField({
     setDraft(String(next));
     if (next !== lastCommittedValueRef.current) {
       lastCommittedValueRef.current = next;
-      onChange(next);
+      const seq = ++commitSeqRef.current;
+      const revertToProp = () => {
+        if (commitSeqRef.current !== seq) {
+          return;
+        }
+        const current = latestValueRef.current;
+        pendingValueRef.current = current;
+        lastCommittedValueRef.current = current;
+        setRangeValue(current);
+        setDraft(String(current));
+      };
+      const outcome = onChange(next);
+      if (outcome === false) {
+        revertToProp();
+      } else if (outcome && typeof (outcome as Promise<unknown>).then === "function") {
+        void (outcome as Promise<void | boolean>).then(
+          (saved) => {
+            if (saved === false) {
+              revertToProp();
+            }
+          },
+          () => {
+            revertToProp();
+          }
+        );
+      }
     }
   };
 
