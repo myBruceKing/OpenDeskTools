@@ -1,10 +1,25 @@
-use tauri::{LogicalSize, Runtime, WebviewWindow};
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::{AppHandle, LogicalSize, Runtime, WebviewWindow};
 
 pub const MAIN_WEBVIEW_LABEL: &str = "main";
 const DEFAULT_WIDTH: u32 = 1080;
 const DEFAULT_HEIGHT: u32 = 720;
 pub(crate) const MIN_WIDTH: u32 = 960;
 pub(crate) const MIN_HEIGHT: u32 = 640;
+
+#[cfg(windows)]
+pub(crate) fn main_window_handle<R: Runtime>(app: &AppHandle<R>) -> Option<usize> {
+    app.get_webview_window(MAIN_WEBVIEW_LABEL)
+        .and_then(|window| window.hwnd().ok())
+        .map(|handle| handle.0 as usize)
+        .filter(|handle| *handle != 0)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn main_window_handle<R: Runtime>(_app: &AppHandle<R>) -> Option<usize> {
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct InitialWindowSize {

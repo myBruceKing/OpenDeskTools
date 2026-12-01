@@ -92,6 +92,16 @@ describe("themeClient", () => {
     expect(invokeFunction).toHaveBeenNthCalledWith(3, "get_theme_background_image");
   });
 
+  it("uses only the bytes inside a typed-array view and rejects JSON image payloads", async () => {
+    const bytes = new Uint8Array([0, 137, 80, 0]);
+    const client = createThemeClient({ invokeFunction: async () => bytes.subarray(1, 3) });
+    const blob = await client.getBackgroundImage();
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([137, 80]));
+
+    const json = createThemeClient({ invokeFunction: async () => [137, 80] });
+    await expect(json.getBackgroundImage()).rejects.toThrow("Invalid theme background image payload");
+  });
+
   it("accepts canonical custom accents and rejects malformed colors", async () => {
     const customClient = createThemeClient({
       invokeFunction: async () => ({ ...snapshot, accent: "#f4e04d" })

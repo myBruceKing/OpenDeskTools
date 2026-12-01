@@ -1,3 +1,6 @@
+mod data_root_copy;
+mod schema;
+
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -8,7 +11,6 @@ use thiserror::Error;
 
 const DATABASE_FILE_NAME: &str = "opendesktools.sqlite3";
 const FILES_DIRECTORY_NAME: &str = "files";
-const LATEST_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -73,11 +75,7 @@ impl StorageService {
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
-        run_migrations(&mut connection)?;
-        connection.execute_batch(
-            "CREATE INDEX IF NOT EXISTS clipboard_history_file_path_idx
-                ON clipboard_history (file_path);",
-        )?;
+        schema::initialize(&mut connection)?;
 
         Ok(Self {
             data_root,
@@ -97,116 +95,6 @@ impl StorageService {
 
     pub fn files_dir(&self) -> &Path {
         &self.files_dir
-    }
-
-    /// Makes a complete, consistent copy of the managed data root at a new
-    /// absolute path. The original directory is intentionally retained as a
-    /// recovery backup until the user has restarted and verified the copy.
-    ///
-    /// The destination must be a new or empty directory. Copying first to a
-    /// sibling staging directory and then renaming prevents a partial
-    /// destination from ever being selected as the next startup root.
-    pub fn copy_to_new_data_root(&self, target: impl AsRef<Path>) -> Result<PathBuf, StorageError> {
-        let requested_target = target.as_ref();
-        let resolved_target = resolve_migration_target(requested_target)?;
-        let target = resolved_target.as_path();
-        if target.starts_with(&self.data_root) {
-            return Err(StorageError::MigrationTargetInsideSource(
-                requested_target.to_path_buf(),
-            ));
-        }
-        if target.file_name().is_none() {
-            return Err(StorageError::InvalidMigrationTarget(target.to_path_buf()));
-        }
-        let target_was_empty = if target.exists() {
-            let mut entries = fs::read_dir(target).map_err(|source| StorageError::Io {
-                operation: "inspect selected data directory",
-                path: target.to_path_buf(),
-                source,
-            })?;
-            if entries
-                .next()
-                .transpose()
-                .map_err(|source| StorageError::Io {
-                    operation: "inspect selected data directory entry",
-                    path: target.to_path_buf(),
-                    source,
-                })?
-                .is_some()
-            {
-                return Err(StorageError::MigrationTargetExists(
-                    requested_target.to_path_buf(),
-                ));
-            }
-            true
-        } else {
-            false
-        };
-        let parent = target
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .ok_or_else(|| StorageError::InvalidMigrationTarget(target.to_path_buf()))?;
-        fs::create_dir_all(parent).map_err(|source| StorageError::Io {
-            operation: "create data migration parent directory",
-            path: parent.to_path_buf(),
-            source,
-        })?;
-        let parent = fs::canonicalize(parent).map_err(|source| StorageError::Io {
-            operation: "resolve data migration parent directory",
-            path: parent.to_path_buf(),
-            source,
-        })?;
-        // Recheck the actual parent after creation before placing staging there.
-        if parent.starts_with(&self.data_root) {
-            return Err(StorageError::MigrationTargetInsideSource(
-                requested_target.to_path_buf(),
-            ));
-        }
-        let target_name = target
-            .file_name()
-            .expect("validated target directory name")
-            .to_string_lossy();
-        let staging = unique_migration_staging_path(&parent, &target_name);
-
-        let copy_result = (|| {
-            let connection = self.lock_connection()?;
-            connection.execute_batch("PRAGMA wal_checkpoint(FULL);")?;
-            copy_directory_tree(&self.data_root, &staging)?;
-            drop(connection);
-            if target_was_empty {
-                fs::remove_dir(target).map_err(|source| StorageError::Io {
-                    operation: "replace empty selected data directory",
-                    path: target.to_path_buf(),
-                    source,
-                })?;
-            }
-            fs::rename(&staging, target).map_err(|source| StorageError::Io {
-                operation: "activate copied data directory",
-                path: target.to_path_buf(),
-                source,
-            })?;
-            fs::canonicalize(target).map_err(|source| StorageError::Io {
-                operation: "resolve copied data directory",
-                path: target.to_path_buf(),
-                source,
-            })
-        })();
-
-        if copy_result.is_err() && staging.exists() {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        copy_result
-    }
-
-    pub fn migration_version(&self) -> Result<u32, StorageError> {
-        let version = self.query_i64(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            &[],
-        )?;
-        u32::try_from(version).map_err(|_| StorageError::UnsupportedSchemaVersion {
-            found: u32::MAX,
-            supported: LATEST_SCHEMA_VERSION,
-        })
     }
 
     pub fn resolve_relative_path(
@@ -329,107 +217,6 @@ impl StorageService {
     }
 }
 
-/// Resolve existing junctions/symlinks and Windows verbatim prefixes before any
-/// directory creation. Only normal missing components may extend the resolved
-/// ancestor; parent traversal is rejected rather than given ambiguous semantics
-/// across an existing link or a not-yet-existing directory.
-fn resolve_migration_target(target: &Path) -> Result<PathBuf, StorageError> {
-    if !target.is_absolute()
-        || target.file_name().is_none()
-        || target
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err(StorageError::InvalidMigrationTarget(target.to_path_buf()));
-    }
-    let mut ancestor = target;
-    let mut missing = Vec::new();
-    loop {
-        match fs::canonicalize(ancestor) {
-            Ok(mut resolved) => {
-                for name in missing.iter().rev() {
-                    resolved.push(name);
-                }
-                return Ok(resolved);
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                // A dangling link is not a missing directory we may create.
-                if fs::symlink_metadata(ancestor).is_ok() {
-                    return Err(StorageError::Io {
-                        operation: "resolve data migration target",
-                        path: ancestor.to_path_buf(),
-                        source,
-                    });
-                }
-                let name = ancestor
-                    .file_name()
-                    .ok_or_else(|| StorageError::InvalidMigrationTarget(target.to_path_buf()))?;
-                missing.push(name.to_os_string());
-                ancestor = ancestor
-                    .parent()
-                    .ok_or_else(|| StorageError::InvalidMigrationTarget(target.to_path_buf()))?;
-            }
-            Err(source) => {
-                return Err(StorageError::Io {
-                    operation: "resolve data migration target",
-                    path: ancestor.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    }
-}
-
-fn unique_migration_staging_path(parent: &Path, target_name: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    parent.join(format!(
-        ".{target_name}.opendesktools-migrating-{}-{nonce}",
-        std::process::id()
-    ))
-}
-
-fn copy_directory_tree(source: &Path, destination: &Path) -> Result<(), StorageError> {
-    fs::create_dir(destination).map_err(|source_error| StorageError::Io {
-        operation: "create data migration staging directory",
-        path: destination.to_path_buf(),
-        source: source_error,
-    })?;
-    for entry in fs::read_dir(source).map_err(|source_error| StorageError::Io {
-        operation: "read current data directory for migration",
-        path: source.to_path_buf(),
-        source: source_error,
-    })? {
-        let entry = entry.map_err(|source_error| StorageError::Io {
-            operation: "read current data directory entry for migration",
-            path: source.to_path_buf(),
-            source: source_error,
-        })?;
-        let entry_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        let file_type = entry.file_type().map_err(|source_error| StorageError::Io {
-            operation: "inspect current data directory entry for migration",
-            path: entry_path.clone(),
-            source: source_error,
-        })?;
-        if file_type.is_symlink() {
-            return Err(StorageError::MigrationSourceSymlink(entry_path));
-        }
-        if file_type.is_dir() {
-            copy_directory_tree(&entry_path, &destination_path)?;
-        } else if file_type.is_file() {
-            fs::copy(&entry_path, &destination_path).map_err(|source_error| StorageError::Io {
-                operation: "copy data file during migration",
-                path: entry_path,
-                source: source_error,
-            })?;
-        }
-    }
-    Ok(())
-}
-
 fn create_directory(path: &Path, operation: &'static str) -> Result<(), StorageError> {
     fs::create_dir_all(path).map_err(|source| StorageError::Io {
         operation,
@@ -449,197 +236,6 @@ fn nearest_existing_ancestor(path: &Path) -> Option<&Path> {
     None
 }
 
-fn run_migrations(connection: &mut Connection) -> Result<(), StorageError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY NOT NULL,
-            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );",
-    )?;
-
-    let current_version: u32 = transaction.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-        [],
-        |row| row.get(0),
-    )?;
-    if current_version > LATEST_SCHEMA_VERSION {
-        return Err(StorageError::UnsupportedSchemaVersion {
-            found: current_version,
-            supported: LATEST_SCHEMA_VERSION,
-        });
-    }
-
-    if current_version < 1 {
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [1_u32],
-        )?;
-    }
-
-    if current_version < 2 {
-        transaction.execute_batch(
-            "CREATE TABLE application_settings (
-                key TEXT PRIMARY KEY NOT NULL,
-                value TEXT NOT NULL,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );",
-        )?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [2_u32],
-        )?;
-    }
-
-    if current_version < 3 {
-        transaction.execute_batch(
-            "CREATE TABLE clipboard_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
-                content_type TEXT NOT NULL CHECK (content_type IN ('text', 'image')),
-                text_content TEXT,
-                file_path TEXT,
-                content_hash TEXT NOT NULL CHECK (
-                    length(content_hash) = 64
-                    AND content_hash NOT GLOB '*[^0-9a-f]*'
-                ),
-                source_application TEXT CHECK (
-                    source_application IS NULL OR length(source_application) <= 256
-                ),
-                source_process TEXT CHECK (
-                    source_process IS NULL OR length(source_process) <= 512
-                ),
-                captured_at_ms INTEGER NOT NULL CHECK (
-                    captured_at_ms >= 0 AND captured_at_ms <= 9007199254740991
-                ),
-                byte_size INTEGER NOT NULL CHECK (
-                    byte_size >= 0 AND byte_size <= 9007199254740991
-                ),
-                is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
-                CHECK (
-                    (
-                        content_type = 'text'
-                        AND text_content IS NOT NULL
-                        AND file_path IS NULL
-                        AND length(CAST(text_content AS BLOB)) <= 4194304
-                        AND byte_size = length(CAST(text_content AS BLOB))
-                    )
-                    OR
-                    (content_type = 'image' AND text_content IS NULL AND file_path IS NOT NULL)
-                ),
-                UNIQUE (content_type, content_hash)
-            );
-            CREATE INDEX clipboard_history_recency_idx
-                ON clipboard_history (captured_at_ms DESC, id DESC);
-            CREATE INDEX clipboard_history_favorite_recency_idx
-                ON clipboard_history (is_favorite, captured_at_ms DESC, id DESC);",
-        )?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [3_u32],
-        )?;
-    }
-
-    if current_version < 4 {
-        transaction.execute_batch(
-            "ALTER TABLE clipboard_history
-                ADD COLUMN content_revision INTEGER NOT NULL DEFAULT 1
-                CHECK (content_revision > 0 AND content_revision <= 9007199254740991);
-             ALTER TABLE clipboard_history ADD COLUMN source_icon_path TEXT;",
-        )?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [4_u32],
-        )?;
-    }
-
-    if current_version < 5 {
-        transaction.execute_batch(
-            "ALTER TABLE clipboard_history RENAME TO clipboard_history_v4;
-             CREATE TABLE clipboard_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
-                content_type TEXT NOT NULL CHECK (content_type IN ('text', 'image', 'files')),
-                text_content TEXT,
-                file_path TEXT,
-                content_hash TEXT NOT NULL CHECK (
-                    length(content_hash) = 64 AND content_hash NOT GLOB '*[^0-9a-f]*'
-                ),
-                source_application TEXT CHECK (
-                    source_application IS NULL OR length(source_application) <= 256
-                ),
-                source_process TEXT CHECK (
-                    source_process IS NULL OR length(source_process) <= 512
-                ),
-                captured_at_ms INTEGER NOT NULL CHECK (
-                    captured_at_ms >= 0 AND captured_at_ms <= 9007199254740991
-                ),
-                byte_size INTEGER NOT NULL CHECK (
-                    byte_size >= 0 AND byte_size <= 9007199254740991
-                ),
-                is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
-                content_revision INTEGER NOT NULL DEFAULT 1 CHECK (
-                    content_revision > 0 AND content_revision <= 9007199254740991
-                ),
-                source_icon_path TEXT,
-                file_paths_json TEXT,
-                CHECK (
-                    (content_type = 'text' AND text_content IS NOT NULL AND file_path IS NULL
-                        AND file_paths_json IS NULL
-                        AND length(CAST(text_content AS BLOB)) <= 4194304
-                        AND byte_size = length(CAST(text_content AS BLOB)))
-                    OR (content_type = 'image' AND text_content IS NULL AND file_path IS NOT NULL
-                        AND file_paths_json IS NULL)
-                    OR (content_type = 'files' AND text_content IS NULL AND file_path IS NULL
-                        AND file_paths_json IS NOT NULL)
-                ),
-                UNIQUE (content_type, content_hash)
-             );
-             INSERT INTO clipboard_history (
-                id, content_type, text_content, file_path, content_hash,
-                source_application, source_process, captured_at_ms, byte_size,
-                is_favorite, content_revision, source_icon_path, file_paths_json
-             ) SELECT
-                id, content_type, text_content, file_path, content_hash,
-                source_application, source_process, captured_at_ms, byte_size,
-                is_favorite, content_revision, source_icon_path, NULL
-             FROM clipboard_history_v4;
-             DROP TABLE clipboard_history_v4;
-             CREATE INDEX clipboard_history_recency_idx
-                ON clipboard_history (captured_at_ms DESC, id DESC);
-             CREATE INDEX clipboard_history_favorite_recency_idx
-                ON clipboard_history (is_favorite, captured_at_ms DESC, id DESC);",
-        )?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [5_u32],
-        )?;
-    }
-
-    if current_version < 6 {
-        transaction.execute_batch(
-            "CREATE TABLE usage_statistics_daily (
-                day TEXT PRIMARY KEY NOT NULL CHECK (
-                    length(day) = 10
-                    AND substr(day, 5, 1) = '-'
-                    AND substr(day, 8, 1) = '-'
-                ),
-                trigger_count INTEGER NOT NULL DEFAULT 0 CHECK (
-                    trigger_count >= 0 AND trigger_count <= 9007199254740991
-                ),
-                saved_seconds INTEGER NOT NULL DEFAULT 0 CHECK (
-                    saved_seconds >= 0 AND saved_seconds <= 9007199254740991
-                )
-             );",
-        )?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?1)",
-            [6_u32],
-        )?;
-    }
-
-    transaction.commit()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -647,6 +243,7 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use super::schema::LATEST_SCHEMA_VERSION;
     use super::*;
 
     #[test]
@@ -677,7 +274,8 @@ mod tests {
         storage
             .transaction(|transaction| {
                 transaction.execute_batch(
-                    "CREATE TABLE test_records (value INTEGER NOT NULL);
+                    "DROP INDEX clipboard_history_file_path_idx;
+                     CREATE TABLE test_records (value INTEGER NOT NULL);
                      INSERT INTO test_records (value) VALUES (7);",
                 )?;
                 Ok(())
@@ -699,6 +297,16 @@ mod tests {
                 .query_i64("SELECT value FROM test_records", &[])
                 .unwrap(),
             7
+        );
+        assert_eq!(
+            reopened
+                .query_i64(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'index' AND name = 'clipboard_history_file_path_idx'",
+                    &[],
+                )
+                .unwrap(),
+            1
         );
     }
 

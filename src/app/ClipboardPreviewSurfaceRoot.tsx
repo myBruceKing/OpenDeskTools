@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { clipboardClient, type ClipboardPreviewSurfaceChange } from "./clipboardClient";
+import { clipboardClient } from "./clipboardClient";
+import type { ClipboardPreviewSurfaceChange } from "./clipboardContract";
 import { useClipboardSurfaceUnderlayColor } from "./clipboardSurfaceUnderlay";
 import {
   ClipboardHistoryPreviewContent,
   clipboardHistoryPreviewLabel
 } from "../components/patterns/ClipboardHistoryItem";
-import { useClipboardImagePreview } from "../pages/clipboard/useClipboardImagePreview";
+import { useClipboardImagePreview } from "../components/patterns/useClipboardImagePreview";
 import { useClipboardController } from "./useClipboardController";
 import { useWindowSurfaceRuntime } from "./useWindowSurfaceRuntime";
 import { useWindowSurfaceMetricsTrace } from "./windowSurfaceMetrics";

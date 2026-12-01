@@ -6,106 +6,28 @@ import {
   parseClipboardHistoryItem,
   parseClipboardHistoryResult,
   parseClipboardItemActionResult,
-  parseClipboardSettings,
+  parseClipboardMonitoringState,
+  parseClipboardPreviewHoverChange,
+  parseClipboardPreviewSurfaceChange,
+  parseClipboardPreviewSurfaceState,
+  parseClipboardSettingsUpdate,
   parseClipboardSurfaceCloseResult,
+  parseClipboardSurfaceNavigationKey,
   type ClipboardHistoryItem,
   type ClipboardHistoryQuery,
   type ClipboardHistoryResult,
   type ClipboardItemActionResult,
+  type ClipboardPreviewDebugEvent,
+  type ClipboardPreviewHoverChange,
+  type ClipboardPreviewSurfaceChange,
+  type ClipboardPreviewSurfaceState,
   type ClipboardSettings,
-  type ClipboardSurfaceCloseResult
-} from "./clipboardModel";
+  type ClipboardSurfaceCloseResult,
+  type ClipboardSurfaceNavigationKey
+} from "./clipboardContract";
+import { pngBlob, type InvokeFunction, type ListenFunction } from "./tauriPayload";
 
-type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type ListenFunction = (
-  event: string,
-  handler: (event: { payload: unknown }) => void
-) => Promise<() => void>;
 type EmitFunction = (event: string, payload?: unknown) => Promise<void>;
-
-export type ClipboardPreviewSurfaceState = {
-  recordId: string | null;
-  visible: boolean;
-};
-
-export type ClipboardPreviewSurfaceChange = ClipboardPreviewSurfaceState & {
-  change: "opened" | "selection_changed" | "closed";
-};
-
-export type ClipboardPreviewHoverChange = {
-  inside: boolean;
-  recordId: string | null;
-};
-
-export type ClipboardPreviewDebugEvent =
-  | "open_requested"
-  | "open_resolved"
-  | "open_failed"
-  | "close_scheduled"
-  | "close_canceled"
-  | "close_fired"
-  | "close_requested"
-  | "close_resolved"
-  | "close_failed"
-  | "hover_inside"
-  | "hover_outside"
-  | "window_blur_ignored"
-  | "surface_metrics";
-
-export type ClipboardSurfaceNavigationKey =
-  | "arrow_up"
-  | "arrow_down"
-  | "page_up"
-  | "page_down"
-  | "home"
-  | "end"
-  | "enter";
-
-function parseClipboardPreviewSurfaceState(value: unknown): ClipboardPreviewSurfaceState {
-  if (!value || typeof value !== "object") throw new Error("Invalid clipboard preview surface payload");
-  const payload = value as Record<string, unknown>;
-  if ((payload.recordId !== null && typeof payload.recordId !== "string") || typeof payload.visible !== "boolean") {
-    throw new Error("Invalid clipboard preview surface payload");
-  }
-  return { recordId: payload.recordId as string | null, visible: payload.visible };
-}
-
-function parseClipboardPreviewSurfaceChange(value: unknown): ClipboardPreviewSurfaceChange {
-  const state = parseClipboardPreviewSurfaceState(value);
-  const change = (value as Record<string, unknown>).change;
-  if (change !== "opened" && change !== "selection_changed" && change !== "closed") {
-    throw new Error("Invalid clipboard preview change payload");
-  }
-  return { ...state, change };
-}
-
-function parseClipboardPreviewHoverChange(value: unknown): ClipboardPreviewHoverChange {
-  if (!value || typeof value !== "object") throw new Error("Invalid clipboard preview hover payload");
-  const payload = value as Record<string, unknown>;
-  if (typeof payload.inside !== "boolean" || (payload.recordId !== null && typeof payload.recordId !== "string")) {
-    throw new Error("Invalid clipboard preview hover payload");
-  }
-  return { inside: payload.inside, recordId: payload.recordId as string | null };
-}
-
-function parseClipboardSurfaceNavigationKey(value: unknown): ClipboardSurfaceNavigationKey {
-  if (!value || typeof value !== "object") {
-    throw new Error("Invalid clipboard surface navigation payload");
-  }
-  const key = (value as Record<string, unknown>).key;
-  if (
-    key !== "arrow_up"
-    && key !== "arrow_down"
-    && key !== "page_up"
-    && key !== "page_down"
-    && key !== "home"
-    && key !== "end"
-    && key !== "enter"
-  ) {
-    throw new Error("Invalid clipboard surface navigation payload");
-  }
-  return key;
-}
 
 export type ClipboardClient = {
   getHistory: (query: ClipboardHistoryQuery) => Promise<ClipboardHistoryResult>;
@@ -139,24 +61,14 @@ export type ClipboardClient = {
 };
 
 export function createClipboardClient({
-  invokeFunction = invoke as InvokeFunction,
-  listenFunction = listen as ListenFunction,
-  emitFunction = emit as EmitFunction
+  invokeFunction = invoke,
+  listenFunction = listen,
+  emitFunction = emit
 }: {
   invokeFunction?: InvokeFunction;
   listenFunction?: ListenFunction;
   emitFunction?: EmitFunction;
 } = {}): ClipboardClient {
-  const imageBlob = (value: unknown) => {
-    if (value instanceof ArrayBuffer) {
-      return new Blob([value], { type: "image/png" });
-    }
-    if (value instanceof Uint8Array) {
-      return new Blob([Uint8Array.from(value)], { type: "image/png" });
-    }
-    throw new Error("Invalid clipboard image payload");
-  };
-
   return {
     async getHistory(query) {
       return parseClipboardHistoryResult(
@@ -166,32 +78,25 @@ export function createClipboardClient({
 
     async setMonitoring(enabled) {
       const value = await invokeFunction("set_clipboard_monitoring", { input: { enabled } });
-      if (value !== "running" && value !== "paused" && value !== "unavailable") {
-        throw new Error("Invalid clipboard monitoring payload");
-      }
-      return value;
+      return parseClipboardMonitoringState(value);
     },
 
     async updateSettings(settings) {
       const value = await invokeFunction("update_clipboard_settings", { input: settings });
-      if (!value || typeof value !== "object" || !Number.isSafeInteger((value as Record<string, unknown>).removedCount)) {
-        throw new Error("Invalid clipboard settings update payload");
-      }
-      return {
-        settings: parseClipboardSettings((value as Record<string, unknown>).settings),
-        removedCount: Number((value as Record<string, unknown>).removedCount)
-      };
+      return parseClipboardSettingsUpdate(value);
     },
 
     async getImage(id) {
-      return imageBlob(
-        await invokeFunction("get_clipboard_history_image", { input: { id } })
+      return pngBlob(
+        await invokeFunction("get_clipboard_history_image", { input: { id } }),
+        "Invalid clipboard image payload"
       );
     },
 
     async getSourceIcon(id) {
-      return imageBlob(
-        await invokeFunction("get_clipboard_history_source_icon", { input: { id } })
+      return pngBlob(
+        await invokeFunction("get_clipboard_history_source_icon", { input: { id } }),
+        "Invalid clipboard image payload"
       );
     },
 

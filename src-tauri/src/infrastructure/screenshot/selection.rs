@@ -54,7 +54,7 @@ impl SelectionState {
     }
 
     pub fn begin(&mut self, point: PhysicalPoint) {
-        let point = self.clamp_point(point);
+        let point = self.bounds.clamp_point(point);
         self.interaction = Some(SelectionInteraction::Create { anchor: point });
         self.selection = rect_from_points(point, point, self.bounds);
         self.outcome = None;
@@ -74,8 +74,8 @@ impl SelectionState {
         let Some(original) = self.selection else {
             return false;
         };
-        let point = self.clamp_point(point);
-        if !contains(original, point) {
+        let point = self.bounds.clamp_point(point);
+        if !original.contains(point) {
             return false;
         }
         self.interaction = Some(SelectionInteraction::Move {
@@ -91,7 +91,7 @@ impl SelectionState {
             return false;
         };
         self.interaction = Some(SelectionInteraction::Resize {
-            pointer: self.clamp_point(point),
+            pointer: self.bounds.clamp_point(point),
             original,
             handle,
         });
@@ -103,11 +103,11 @@ impl SelectionState {
     /// selection. Preserving the existing rectangle lets a double-click
     /// confirm it without the first click collapsing it to a 1×1 capture.
     pub fn begin_or_preserve(&mut self, point: PhysicalPoint) -> bool {
-        let point = self.clamp_point(point);
+        let point = self.bounds.clamp_point(point);
         if !self.dragging()
             && self
                 .selection
-                .is_some_and(|selection| contains(selection, point))
+                .is_some_and(|selection| selection.contains(point))
         {
             self.interaction = None;
             self.outcome = None;
@@ -121,7 +121,7 @@ impl SelectionState {
         let Some(interaction) = self.interaction else {
             return;
         };
-        let point = self.clamp_point(point);
+        let point = self.bounds.clamp_point(point);
         self.selection = match interaction {
             SelectionInteraction::Create { anchor } => rect_from_points(anchor, point, self.bounds),
             SelectionInteraction::Move { pointer, original } => {
@@ -206,13 +206,6 @@ impl SelectionState {
 
     pub fn dragging(&self) -> bool {
         self.interaction.is_some()
-    }
-
-    fn clamp_point(&self, point: PhysicalPoint) -> PhysicalPoint {
-        PhysicalPoint {
-            x: point.x.clamp(self.bounds.left, self.bounds.right - 1),
-            y: point.y.clamp(self.bounds.top, self.bounds.bottom - 1),
-        }
     }
 }
 
@@ -312,10 +305,6 @@ fn rect_from_points(
     let right = first.x.max(second.x).saturating_add(1).min(bounds.right);
     let bottom = first.y.max(second.y).saturating_add(1).min(bounds.bottom);
     PhysicalRect::new(left, top, right, bottom).ok()
-}
-
-fn contains(rect: PhysicalRect, point: PhysicalPoint) -> bool {
-    point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
 }
 
 pub fn selection_size(selection: PhysicalRect) -> Result<(u32, u32), ScreenshotError> {

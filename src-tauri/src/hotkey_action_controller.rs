@@ -1,7 +1,8 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
 
-use crate::commands;
+use crate::actions::{capture, qr, record_usage_success};
 use crate::infrastructure::application::ApplicationRuntime;
 use crate::infrastructure::clipboard_surface_controller;
 use crate::infrastructure::debug_qa;
@@ -10,7 +11,6 @@ use crate::infrastructure::keyboard_hook::{RuntimeHotkeyEvent, RuntimeHotkeyPhas
 use crate::infrastructure::qr_toast_surface_window;
 use crate::infrastructure::tool_menu_surface_window;
 use crate::infrastructure::usage_statistics::UsageAction;
-use crate::record_usage_success;
 
 const HOTKEY_ACTION_EVENT: &str = "hotkey://action";
 
@@ -88,7 +88,35 @@ enum HotkeyBackend {
     },
 }
 
-pub(crate) fn dispatch_standard<R: Runtime>(
+pub(super) fn handle_global_shortcut<R: Runtime>(
+    app: &AppHandle<R>,
+    shortcut: &Shortcut,
+    event: ShortcutEvent,
+) {
+    let Some(runtime) = app.try_state::<ApplicationRuntime>() else {
+        return;
+    };
+    let Some((action_id, registration_revision)) =
+        runtime.hotkeys().registered_action_for_shortcut(shortcut)
+    else {
+        return;
+    };
+    let binding = shortcut.to_string();
+    let phase = match event.state {
+        ShortcutState::Pressed => HotkeyActionPhase::Pressed,
+        ShortcutState::Released => HotkeyActionPhase::Released,
+    };
+    dispatch_standard(
+        app,
+        &runtime,
+        action_id,
+        registration_revision,
+        binding,
+        phase,
+    );
+}
+
+fn dispatch_standard<R: Runtime>(
     app: &AppHandle<R>,
     runtime: &ApplicationRuntime,
     action_id: HotkeyActionId,
@@ -320,7 +348,7 @@ fn trigger_qr_conversion<R: Runtime>(app: &AppHandle<R>) {
         let Some(runtime) = worker_app.try_state::<ApplicationRuntime>() else {
             return;
         };
-        let payload = match commands::qr::convert_latest_and_notify(&worker_app, &runtime) {
+        let payload = match qr::convert_latest_and_notify(&worker_app, &runtime) {
             Ok(result) => serde_json::json!({
                 "success": true,
                 "kind": result.kind,
@@ -352,8 +380,8 @@ fn trigger_screenshot_capture<R: Runtime>(app: &AppHandle<R>) {
         let Some(runtime) = worker_app.try_state::<ApplicationRuntime>() else {
             return;
         };
-        match commands::capture::capture_and_notify(&worker_app, &runtime) {
-            Ok(result) if result.status == "cancelled" => {}
+        match capture::capture_and_notify(&worker_app, &runtime) {
+            Ok(result) if result.status == capture::CaptureStatus::Cancelled => {}
             Ok(result) => {
                 eprintln!(
                     "screenshot completed width={} height={} history_status={}",
@@ -379,7 +407,7 @@ fn trigger_pin_latest_image<R: Runtime>(app: &AppHandle<R>) {
         let Some(runtime) = worker_app.try_state::<ApplicationRuntime>() else {
             return;
         };
-        match commands::capture::pin_latest_and_record(&worker_app, &runtime) {
+        match capture::pin_latest_and_record(&worker_app, &runtime) {
             Ok(outcome) => {
                 eprintln!(
                     "image pinned pin_id={} width={} height={}",

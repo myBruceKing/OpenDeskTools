@@ -1,16 +1,14 @@
 import type { ClipboardClient } from "./clipboardClient";
+import type { ClipboardHistoryResult, ClipboardMonitoringState, ClipboardSettings } from "./clipboardContract";
 import {
   createClipboardLoadingState,
   createClipboardReadyViewModel,
   normalizeClipboardCommandError,
   toClipboardItemViewModel,
+  toClipboardSettingsViewModel,
   type ClipboardCommandError,
   type ClipboardControllerState,
-  type ClipboardHistoryResult,
-  type ClipboardItemAction,
-  type ClipboardMonitoringState,
-  type ClipboardSettings,
-  toClipboardSettingsViewModel
+  type ClipboardItemAction
 } from "./clipboardModel";
 import { ControllerListeners } from "./controllerListeners";
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { parseClipboardHistoryResult } from "../../src/app/clipboardContract";
 import {
   EMPTY_CLIPBOARD_VIEW_MODEL,
   getClipboardMonitoringPresentation,
   normalizeClipboardCommandError,
-  parseClipboardHistoryResult,
   toClipboardItemViewModel
 } from "../../src/app/clipboardModel";
 

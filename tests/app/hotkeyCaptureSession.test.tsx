@@ -145,9 +145,10 @@ describe("useHotkeyCaptureSession", () => {
     const outside = document.querySelector<HTMLButtonElement>("button")!;
     await act(async () => capture.focus());
     await flush();
-    await act(async () => outside.focus());
-
-    await vi.waitFor(() => expect(native.client.stop).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      outside.focus();
+      await vi.waitFor(() => expect(native.client.stop).toHaveBeenCalledTimes(2));
+    });
     expect(document.querySelector("output")?.textContent).toBe("idle");
     expect(document.querySelector("[role='status']")).toBeNull();
   });
@@ -185,12 +186,11 @@ describe("useHotkeyCaptureSession", () => {
     const repeatedStop = Array.from(document.querySelectorAll("button")).find(
       (button) => button.textContent === "重复停止"
     )!;
-    await act(async () => repeatedStop.click());
-
-    await vi.waitFor(() => expect(native.client.stop).toHaveBeenCalledTimes(3));
-    await vi.waitFor(() => {
-      expect(document.querySelector("output")?.textContent).toBe("fallback");
+    await act(async () => {
+      repeatedStop.click();
+      await vi.waitFor(() => expect(native.client.stop).toHaveBeenCalledTimes(3));
     });
+    expect(document.querySelector("output")?.textContent).toBe("fallback");
     expect(document.querySelector("[role='status']")?.textContent).toBe(
       "系统组合捕获未停止，请重试。"
     );

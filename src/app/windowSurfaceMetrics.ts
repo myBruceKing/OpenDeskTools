@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import type { ClipboardPreviewDebugEvent } from "./clipboardClient";
+import type { ClipboardPreviewDebugEvent } from "./clipboardContract";
 
 type MetricTrace = (
   event: ClipboardPreviewDebugEvent,

@@ -136,12 +136,19 @@ Clipboard runtime diagnostics record only timestamps, stages, results, retry cou
 ## Repository layout
 
 ```text
-src/                         React pages, shared components, client models, and quick surfaces
-src-tauri/src/               Rust commands, services, managers, and Windows infrastructure
+src/app/                     Frontend entry points, Tauri clients, models, and controllers
+src/pages/, src/surfaces/    Settings pages and standalone window views
+src/components/              Components and interactions shared across windows
+src-tauri/src/lib.rs         Desktop entry point wiring startup, window events, and IPC
+src-tauri/src/commands/      IPC entry points for React callers
+src-tauri/src/actions/       Shared screenshot, pinning, and QR operations
+src-tauri/src/infrastructure/  Domain services, SQLite storage, and Windows implementations
 tests/                       Frontend regression tests and visual test data
 scripts/                     Node checks, window capture, and development utilities
 .github/workflows/           Windows CI quality checks
 ```
+
+For example, the settings page starts a screenshot through `commands/capture.rs`, and the global shortcut reaches it through `hotkey_action_controller.rs`. Both call the same workflow in `actions/capture.rs`, so cancellation, clipboard success, history write failures, and usage counts have the same meaning from either entry point. To change window startup order, see `startup.rs`. For close and destruction events, see `window_events.rs`. These Rust paths are relative to `src-tauri/src/`.
 
 ## Roadmap
 

@@ -247,7 +247,10 @@ pub fn set_clipboard_monitoring(
     input: ClipboardMonitoringInput,
 ) -> Result<ClipboardMonitoringDto, ClipboardCommandErrorDto> {
     runtime
-        .set_clipboard_monitoring_enabled(input.enabled, crate::clipboard_history_event_sink(&app))
+        .set_clipboard_monitoring_enabled(
+            input.enabled,
+            crate::actions::clipboard_history_event_sink(&app),
+        )
         .map(monitoring_dto)
         .map_err(map_monitoring_error)
 }

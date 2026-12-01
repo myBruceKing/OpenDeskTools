@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClipboardReadyViewModel, type ClipboardControllerState } from "../../src/app/clipboardModel";
 
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 const previewMocks = vi.hoisted(() => ({
   getState: vi.fn(),
   subscribe: vi.fn(),
@@ -99,6 +101,7 @@ describe("ClipboardPreviewSurfaceRoot", () => {
   let root: Root;
 
   beforeEach(() => {
+    document.documentElement.style.setProperty("--border-default", "#e0dedc");
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -118,6 +121,7 @@ describe("ClipboardPreviewSurfaceRoot", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    document.documentElement.style.removeProperty("--border-default");
     document.body.replaceChildren();
     vi.clearAllMocks();
   });

@@ -6,14 +6,13 @@ import {
 } from "@fluentui/react-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type {
-  ClipboardControllerState,
-  ClipboardFilter,
-  ClipboardItemViewModel,
-  ClipboardMonitoringState,
-  ClipboardSettings
+import type { ClipboardMonitoringState, ClipboardSettings } from "../../app/clipboardContract";
+import {
+  getClipboardMonitoringPresentation,
+  type ClipboardControllerState,
+  type ClipboardFilter,
+  type ClipboardItemViewModel
 } from "../../app/clipboardModel";
-import { getClipboardMonitoringPresentation } from "../../app/clipboardModel";
 import { SplitPane, ThreeColumn } from "../../components/layout/TwoColumn";
 import { Button } from "../../components/primitives/Button";
 import { ConfirmDialog } from "../../components/primitives/Dialog";
@@ -31,7 +30,7 @@ import {
 import { Section, SectionTitle } from "../../components/patterns/Section";
 import { type LoadClipboardSourceIcon } from "../../components/patterns/SourceAppIcon";
 import styles from "./ClipboardPage.module.css";
-import { useClipboardImagePreview, type LoadClipboardImage } from "./useClipboardImagePreview";
+import { useClipboardImagePreview, type LoadClipboardImage } from "../../components/patterns/useClipboardImagePreview";
 
 type ClipboardPageProps = {
   state: ClipboardControllerState;

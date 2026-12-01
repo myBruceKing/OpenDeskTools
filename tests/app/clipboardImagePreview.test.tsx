@@ -7,7 +7,7 @@ import { ImagePreview } from "../../src/components/patterns/ImagePreview";
 import {
   useClipboardImagePreview,
   type LoadClipboardImage
-} from "../../src/pages/clipboard/useClipboardImagePreview";
+} from "../../src/components/patterns/useClipboardImagePreview";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -136,12 +136,19 @@ CI 在 Windows runner 上执行同类检查。涉及界面的改动还需要使�
 ## 仓库结构
 
 ```text
-src/                         React 页面、共享组件、客户端模型与快捷 Surface
-src-tauri/src/               Rust commands、service、manager 与 Windows 基础设施
+src/app/                     前端入口、Tauri 客户端、数据模型与控制器
+src/pages/、src/surfaces/    设置页面与独立窗口的业务视图
+src/components/              主窗口与独立窗口共用的组件和交互
+src-tauri/src/lib.rs         桌面入口，连接启动流程、窗口事件与 IPC 命令
+src-tauri/src/commands/      React 调用 Rust 的 IPC 入口
+src-tauri/src/actions/       截图、贴图、二维码等多个入口共用的操作
+src-tauri/src/infrastructure/ 业务服务、SQLite 存储与 Windows 平台实现
 tests/                       前端回归测试与视觉测试数据
 scripts/                     Node 检查、窗口截图与开发辅助脚本
 .github/workflows/           Windows CI 质量检查
 ```
+
+以截图为例，设置页通过 `commands/capture.rs` 发起调用，全局快捷键通过 `hotkey_action_controller.rs` 发起调用。两个入口都执行 `actions/capture.rs` 中的同一流程，因此取消、复制成功、历史保存失败和使用次数的处理一致。改动窗口启动顺序时查看 `startup.rs`，改动窗口关闭或销毁行为时查看 `window_events.rs`。这些 Rust 路径均相对于 `src-tauri/src/`。
 
 ## 路线图
 

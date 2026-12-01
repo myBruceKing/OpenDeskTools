@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { InvokeFunction } from "./tauriPayload";
 import {
   parseHotkeyClassification,
   parseHotkeySnapshot,
@@ -11,8 +12,6 @@ import {
   type HotkeyUpdateResult
 } from "./hotkeyModel";
 
-type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-
 export type HotkeyClient = {
   getSnapshot: () => Promise<HotkeySnapshot>;
   classify: (binding: string) => Promise<HotkeyClassification>;
@@ -21,7 +20,7 @@ export type HotkeyClient = {
 };
 
 export function createHotkeyClient({
-  invokeFunction = invoke as InvokeFunction
+  invokeFunction = invoke
 }: {
   invokeFunction?: InvokeFunction;
 } = {}): HotkeyClient {

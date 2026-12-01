@@ -1,15 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { isRecord, type InvokeFunction, type ListenFunction } from "./tauriPayload";
 import { HOTKEY_MODIFIER_ORDER, isCanonicalHotkeyKey } from "./hotkeyKeyContract";
 
 const HOTKEY_CAPTURE_EVENT = "hotkey://capture-token";
 const SESSION_ID_PATTERN = /^hotkey-capture-[1-9]\d*$/;
-
-type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type ListenFunction = (
-  event: string,
-  handler: (event: { payload: unknown }) => void
-) => Promise<() => void>;
 
 export type HotkeyCaptureSession = {
   sessionId: string;
@@ -30,10 +25,6 @@ export type HotkeyCaptureClient = {
   stop: (sessionId: string) => Promise<HotkeyCaptureStopResult>;
   subscribe: (listener: (event: HotkeyCaptureTokenEvent) => void) => Promise<() => void>;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function parseSessionId(value: unknown): string {
   if (typeof value !== "string" || !SESSION_ID_PATTERN.test(value)) {
@@ -90,8 +81,8 @@ export function parseHotkeyCaptureTokenEvent(value: unknown): HotkeyCaptureToken
 }
 
 export function createHotkeyCaptureClient({
-  invokeFunction = invoke as InvokeFunction,
-  listenFunction = listen as ListenFunction
+  invokeFunction = invoke,
+  listenFunction = listen
 }: {
   invokeFunction?: InvokeFunction;
   listenFunction?: ListenFunction;

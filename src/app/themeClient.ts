@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { pngBlob, type InvokeFunction, type ListenFunction } from "./tauriPayload";
 import {
   parseThemeSnapshot,
   parseThemeUpdateResult,
@@ -7,12 +8,6 @@ import {
   type ThemeSnapshot,
   type ThemeUpdateResult
 } from "./themeModel";
-
-type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type ListenFunction = (
-  event: string,
-  handler: (event: { payload: unknown }) => void
-) => Promise<() => void>;
 
 export type ThemeClient = {
   get: () => Promise<ThemeSnapshot>;
@@ -23,19 +18,9 @@ export type ThemeClient = {
   subscribe: (listener: (snapshot: ThemeSnapshot) => void) => Promise<() => void>;
 };
 
-function imageBlob(value: unknown) {
-  if (value instanceof ArrayBuffer) {
-    return new Blob([value], { type: "image/png" });
-  }
-  if (value instanceof Uint8Array) {
-    return new Blob([Uint8Array.from(value)], { type: "image/png" });
-  }
-  throw new Error("Invalid theme background image payload");
-}
-
 export function createThemeClient({
-  invokeFunction = invoke as InvokeFunction,
-  listenFunction = listen as ListenFunction
+  invokeFunction = invoke,
+  listenFunction = listen
 }: {
   invokeFunction?: InvokeFunction;
   listenFunction?: ListenFunction;
@@ -69,7 +54,7 @@ export function createThemeClient({
     },
 
     async getBackgroundImage() {
-      return imageBlob(await invokeFunction("get_theme_background_image"));
+      return pngBlob(await invokeFunction("get_theme_background_image"), "Invalid theme background image payload");
     },
 
     subscribe(listener) {

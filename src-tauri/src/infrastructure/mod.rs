@@ -1,6 +1,7 @@
 pub mod application;
 pub mod autostart;
 pub mod clipboard;
+pub(crate) mod clipboard_events;
 pub mod clipboard_input;
 pub mod clipboard_listener;
 pub mod clipboard_settings;

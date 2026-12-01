@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { pngBlob, type InvokeFunction } from "./tauriPayload";
 
 export type QuickLaunchAppPayload = {
   id: string;
@@ -22,8 +23,6 @@ export type QuickLaunchSnapshotPayload = {
 
 export type ToolMenuLayout = "wheel" | "dock" | "vertical";
 export type ToolMenuPreferences = { layout: ToolMenuLayout; keepOpenOnKeyRelease: boolean };
-
-type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 function parseApp(value: unknown): QuickLaunchAppPayload {
   if (!value || typeof value !== "object") throw new Error("快速启动数据无效");
@@ -49,19 +48,11 @@ function parseSnapshot(value: unknown): QuickLaunchSnapshotPayload {
   return { pinnedApps: payload.pinnedApps.map(parseApp), discoveredApps: payload.discoveredApps.map(parseApp), toolMenu: menu as ToolMenuPreferences };
 }
 
-function binaryBlob(value: unknown) {
-  if (value instanceof ArrayBuffer) {
-    return new Blob([value], { type: "image/png" });
-  }
-  if (value instanceof Uint8Array) {
-    const copy = new Uint8Array(value.byteLength);
-    copy.set(value);
-    return new Blob([copy.buffer], { type: "image/png" });
-  }
+function parseQuickLaunchIcon(value: unknown) {
   if (Array.isArray(value) && value.every((entry) => Number.isInteger(entry) && entry >= 0 && entry <= 255)) {
-    return new Blob([new Uint8Array(value)], { type: "image/png" });
+    value = new Uint8Array(value).buffer;
   }
-  throw new Error("快速启动图标无效");
+  return pngBlob(value, "快速启动图标无效");
 }
 
 export function createQuickLaunchClient(invokeFunction: InvokeFunction = invoke) {
@@ -78,7 +69,7 @@ export function createQuickLaunchClient(invokeFunction: InvokeFunction = invoke)
     updateToolMenu: (preferences: ToolMenuPreferences) => snapshot("update_tool_menu_preferences", { input: { preferences } }),
     launch: (path: string) => invokeFunction("launch_quick_launch_app", { input: { path } }).then(() => undefined),
     selectFile: () => invokeFunction("select_quick_launch_app").then((value) => value === null || typeof value === "string" ? value : Promise.reject(new Error("选择结果无效"))),
-    getIcon: (path: string) => invokeFunction("get_quick_launch_icon", { input: { path } }).then(binaryBlob)
+    getIcon: (path: string) => invokeFunction("get_quick_launch_icon", { input: { path } }).then(parseQuickLaunchIcon)
   };
 }
 

@@ -29,4 +29,15 @@ describe("quick launch icon transport", () => {
       toolMenu: { layout: "wheel" }
     });
   });
+
+  it("reads legacy byte arrays and rejects numbers outside the byte range", async () => {
+    const client = createQuickLaunchClient(async () => [0, 137, 255]);
+    const icon = await client.getIcon("demo.exe");
+    expect(new Uint8Array(await icon.arrayBuffer())).toEqual(new Uint8Array([0, 137, 255]));
+
+    for (const bytes of [[-1], [256], [0.5], ["137"]]) {
+      const invalid = createQuickLaunchClient(async () => bytes);
+      await expect(invalid.getIcon("demo.exe")).rejects.toThrow("快速启动图标无效");
+    }
+  });
 });

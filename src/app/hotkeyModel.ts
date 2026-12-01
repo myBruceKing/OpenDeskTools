@@ -1,3 +1,5 @@
+import { isRecord } from "./tauriPayload";
+
 export type HotkeyState = "normal" | "conflict" | "disabled" | "unavailable" | "unknown";
 
 export type GlobalHotkeyId =
@@ -174,10 +176,6 @@ const STABLE_ACTION_BY_UI_ID: Record<GlobalHotkeyId, StableHotkeyActionId> = {
 const UI_ACTION_BY_STABLE_ID = Object.fromEntries(
   Object.entries(STABLE_ACTION_BY_UI_ID).map(([uiId, stableId]) => [stableId, uiId])
 ) as Record<StableHotkeyActionId, GlobalHotkeyId>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function isStableActionId(value: unknown): value is StableHotkeyActionId {
   return typeof value === "string" && value in UI_ACTION_BY_STABLE_ID;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeClipboardCommandError } from "../../app/clipboardModel";
-import type { ImagePreviewState } from "../../components/patterns/ImagePreview";
+import type { ImagePreviewState } from "./ImagePreview";
 
 export type LoadClipboardImage = (id: string) => Promise<Blob>;
 

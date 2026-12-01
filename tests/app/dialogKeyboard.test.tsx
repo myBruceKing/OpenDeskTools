@@ -100,11 +100,11 @@ describe("dialog keyboard behavior", () => {
     const close = getButton("关闭弹窗");
     const save = getButton("保存");
 
-    save.focus();
+    act(() => save.focus());
     dispatchKey(save, "Tab");
     expect(document.activeElement).toBe(close);
 
-    close.focus();
+    act(() => close.focus());
     dispatchKey(close, "Tab", { shiftKey: true });
     expect(document.activeElement).toBe(save);
   });

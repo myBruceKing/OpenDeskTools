@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -83,6 +82,12 @@ struct SavedQuickLaunchApp {
     visible: bool,
 }
 
+impl SavedQuickLaunchApp {
+    fn matches_path(&self, path: &str) -> bool {
+        self.path.trim().eq_ignore_ascii_case(path.trim())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SavedQuickLaunchState {
     #[serde(default)]
@@ -93,34 +98,8 @@ struct SavedQuickLaunchState {
 
 #[derive(Debug)]
 enum StoredQuickLaunchState {
-    Ready(SavedQuickLaunchState),
+    Ready(Mutex<SavedQuickLaunchState>),
     Corrupt(String),
-}
-
-struct ReadyQuickLaunchStateGuard<'a>(MutexGuard<'a, StoredQuickLaunchState>);
-
-impl Deref for ReadyQuickLaunchStateGuard<'_> {
-    type Target = SavedQuickLaunchState;
-
-    fn deref(&self) -> &Self::Target {
-        match &*self.0 {
-            StoredQuickLaunchState::Ready(state) => state,
-            StoredQuickLaunchState::Corrupt(_) => {
-                unreachable!("corrupt quick launch state is rejected before guard construction")
-            }
-        }
-    }
-}
-
-impl DerefMut for ReadyQuickLaunchStateGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match &mut *self.0 {
-            StoredQuickLaunchState::Ready(state) => state,
-            StoredQuickLaunchState::Corrupt(_) => {
-                unreachable!("corrupt quick launch state is rejected before guard construction")
-            }
-        }
-    }
 }
 
 #[derive(Debug, Error)]
@@ -153,14 +132,14 @@ pub enum QuickLaunchError {
 pub struct QuickLaunchService {
     storage: Arc<StorageService>,
     icons: SourceIconService,
-    state: Mutex<StoredQuickLaunchState>,
+    state: StoredQuickLaunchState,
     discovered: Mutex<Vec<SavedQuickLaunchApp>>,
 }
 
 impl QuickLaunchService {
     pub fn initialize(storage: Arc<StorageService>) -> Result<Self, QuickLaunchError> {
         let state = match load_state(storage.as_ref()) {
-            Ok(state) => StoredQuickLaunchState::Ready(state),
+            Ok(state) => StoredQuickLaunchState::Ready(Mutex::new(state)),
             Err(QuickLaunchError::CorruptSettings(detail)) => {
                 StoredQuickLaunchState::Corrupt(detail)
             }
@@ -169,7 +148,7 @@ impl QuickLaunchService {
         Ok(Self {
             icons: SourceIconService::initialize(Arc::clone(&storage))?,
             storage,
-            state: Mutex::new(state),
+            state,
             discovered: Mutex::new(Vec::new()),
         })
     }
@@ -220,12 +199,10 @@ impl QuickLaunchService {
         &self,
         preferences: ToolMenuPreferences,
     ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let mut state = self.lock_state()?;
-        state.tool_menu = preferences;
-        self.write_state(&state)?;
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_state(|state| {
+            state.tool_menu = preferences;
+            Ok(true)
+        })
     }
 
     /// Performs the expensive desktop / Start Menu / App Paths enumeration on
@@ -245,45 +222,38 @@ impl QuickLaunchService {
         path: String,
         source: Option<String>,
     ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let resolved = match self
+        let discovered_app = self
             .discovered
             .lock()
             .map_err(|_| QuickLaunchError::DiscoveryState)?
-            .clone()
-            .into_iter()
-            .find(|app| normalized_path(&app.path) == normalized_path(&path))
-        {
+            .iter()
+            .find(|app| app.matches_path(&path))
+            .cloned();
+        let resolved = match discovered_app {
             Some(app) => app,
             None => saved_app(
                 resolve_launch_target(&path).ok_or(QuickLaunchError::InvalidPath)?,
                 source.as_deref().unwrap_or("手动添加"),
             ),
         };
-        let mut state = self.lock_state()?;
-        if state
-            .pinned_apps
-            .iter()
-            .any(|app| normalized_path(&app.path) == normalized_path(&resolved.path))
-        {
-            return Err(QuickLaunchError::AlreadyPinned);
-        }
-        if state.pinned_apps.len() >= MAX_PINNED_APPS {
-            return Err(QuickLaunchError::CapacityReached);
-        }
-        state.pinned_apps.push(SavedQuickLaunchApp {
-            name: resolved.name,
-            path: resolved.path,
-            arguments: resolved.arguments,
-            working_directory: resolved.working_directory,
-            icon_path: resolved.icon_path,
-            icon_index: resolved.icon_index,
-            source: source.unwrap_or_else(|| "手动添加".to_owned()),
-            visible: true,
-        });
-        self.write_state(&state)?;
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_state(|state| {
+            if state
+                .pinned_apps
+                .iter()
+                .any(|app| app.matches_path(&resolved.path))
+            {
+                return Err(QuickLaunchError::AlreadyPinned);
+            }
+            if state.pinned_apps.len() >= MAX_PINNED_APPS {
+                return Err(QuickLaunchError::CapacityReached);
+            }
+            state.pinned_apps.push(SavedQuickLaunchApp {
+                source: source.unwrap_or_else(|| "手动添加".to_owned()),
+                visible: true,
+                ..resolved
+            });
+            Ok(true)
+        })
     }
 
     pub fn set_visible(
@@ -291,34 +261,26 @@ impl QuickLaunchService {
         path: &str,
         visible: bool,
     ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let mut state = self.lock_state()?;
-        let Some(app) = state
-            .pinned_apps
-            .iter_mut()
-            .find(|app| normalized_path(&app.path) == normalized_path(path))
-        else {
-            return Err(QuickLaunchError::NotPinned);
-        };
-        app.visible = visible;
-        self.write_state(&state)?;
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_state(|state| {
+            let app = state
+                .pinned_apps
+                .iter_mut()
+                .find(|app| app.matches_path(path))
+                .ok_or(QuickLaunchError::NotPinned)?;
+            app.visible = visible;
+            Ok(true)
+        })
     }
 
     pub fn unpin(&self, path: &str) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let mut state = self.lock_state()?;
-        let before = state.pinned_apps.len();
-        state
-            .pinned_apps
-            .retain(|app| normalized_path(&app.path) != normalized_path(path));
-        if state.pinned_apps.len() == before {
-            return Err(QuickLaunchError::NotPinned);
-        }
-        self.write_state(&state)?;
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_state(|state| {
+            let before = state.pinned_apps.len();
+            state.pinned_apps.retain(|app| !app.matches_path(path));
+            if state.pinned_apps.len() == before {
+                return Err(QuickLaunchError::NotPinned);
+            }
+            Ok(true)
+        })
     }
 
     pub fn reorder(
@@ -326,54 +288,45 @@ impl QuickLaunchService {
         active_path: &str,
         over_path: &str,
     ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let mut state = self.lock_state()?;
-        let active = state
-            .pinned_apps
-            .iter()
-            .position(|app| normalized_path(&app.path) == normalized_path(active_path))
-            .ok_or(QuickLaunchError::NotPinned)?;
-        let over = state
-            .pinned_apps
-            .iter()
-            .position(|app| normalized_path(&app.path) == normalized_path(over_path))
-            .ok_or(QuickLaunchError::NotPinned)?;
-        if active != over {
-            let app = state.pinned_apps.remove(active);
-            state.pinned_apps.insert(over, app);
-            self.write_state(&state)?;
-        }
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_order(active_path, over_path, |apps, active, over| {
+            let app = apps.remove(active);
+            apps.insert(over, app);
+        })
     }
 
-    /// Exchange two fixed slots without shifting every item between them.
-    /// This is the spatial rule for the radial menu: crossing from an inner
-    /// ring to an outer ring must not pull the first outer item into the
-    /// center merely because a list insertion shifted its index.
+    /// Swap fixed radial slots without shifting any intervening items.
     pub fn swap(
         &self,
         active_path: &str,
         over_path: &str,
     ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
-        let mut state = self.lock_state()?;
-        let active = state
-            .pinned_apps
-            .iter()
-            .position(|app| normalized_path(&app.path) == normalized_path(active_path))
-            .ok_or(QuickLaunchError::NotPinned)?;
-        let over = state
-            .pinned_apps
-            .iter()
-            .position(|app| normalized_path(&app.path) == normalized_path(over_path))
-            .ok_or(QuickLaunchError::NotPinned)?;
-        if active != over {
-            state.pinned_apps.swap(active, over);
-            self.write_state(&state)?;
-        }
-        let snapshot_state = state.clone();
-        drop(state);
-        self.snapshot_from_state(snapshot_state)
+        self.update_order(active_path, over_path, |apps, active, over| {
+            apps.swap(active, over);
+        })
+    }
+
+    fn update_order(
+        &self,
+        active_path: &str,
+        over_path: &str,
+        move_app: impl FnOnce(&mut Vec<SavedQuickLaunchApp>, usize, usize),
+    ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
+        self.update_state(|state| {
+            let position = |path: &str| {
+                state
+                    .pinned_apps
+                    .iter()
+                    .position(|app| app.matches_path(path))
+                    .ok_or(QuickLaunchError::NotPinned)
+            };
+            let active = position(active_path)?;
+            let over = position(over_path)?;
+            if active == over {
+                return Ok(false);
+            }
+            move_app(&mut state.pinned_apps, active, over);
+            Ok(true)
+        })
     }
 
     pub fn launch(&self, path: &str) -> Result<(), QuickLaunchError> {
@@ -381,7 +334,7 @@ impl QuickLaunchService {
             .lock_state()?
             .pinned_apps
             .iter()
-            .find(|app| normalized_path(&app.path) == normalized_path(path))
+            .find(|app| app.matches_path(path))
             .cloned()
             .ok_or(QuickLaunchError::NotPinned)?;
         if !Path::new(&app.path).is_file() {
@@ -427,22 +380,33 @@ impl QuickLaunchService {
         }
     }
 
-    fn write_state(&self, state: &SavedQuickLaunchState) -> Result<(), QuickLaunchError> {
-        validate_state(state)?;
-        let payload = serde_json::to_string(state).map_err(|_| QuickLaunchError::InvalidPath)?;
-        self.storage.write_settings(&[(SETTINGS_KEY, &payload)])?;
-        Ok(())
+    /// The edit returns whether it needs saving. Publish only after the database commits.
+    fn update_state(
+        &self,
+        edit: impl FnOnce(&mut SavedQuickLaunchState) -> Result<bool, QuickLaunchError>,
+    ) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
+        let mut committed = self.lock_state()?;
+        let mut next = committed.clone();
+        if edit(&mut next)? {
+            validate_state(&next)?;
+            let payload =
+                serde_json::to_string(&next).map_err(|_| QuickLaunchError::InvalidPath)?;
+            self.storage.write_settings(&[(SETTINGS_KEY, &payload)])?;
+            *committed = next.clone();
+        }
+        drop(committed);
+        self.snapshot_from_state(next)
     }
 
-    fn lock_state(&self) -> Result<ReadyQuickLaunchStateGuard<'_>, QuickLaunchError> {
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| QuickLaunchError::StateLockPoisoned)?;
-        if let StoredQuickLaunchState::Corrupt(detail) = &*guard {
-            return Err(QuickLaunchError::CorruptSettings(detail.clone()));
+    fn lock_state(&self) -> Result<MutexGuard<'_, SavedQuickLaunchState>, QuickLaunchError> {
+        match &self.state {
+            StoredQuickLaunchState::Ready(state) => state
+                .lock()
+                .map_err(|_| QuickLaunchError::StateLockPoisoned),
+            StoredQuickLaunchState::Corrupt(detail) => {
+                Err(QuickLaunchError::CorruptSettings(detail.clone()))
+            }
         }
-        Ok(ReadyQuickLaunchStateGuard(guard))
     }
 
     fn discover_apps(&self) -> Vec<SavedQuickLaunchApp> {
@@ -918,6 +882,72 @@ mod tests {
         let remaining = reopened.unpin(&first.to_string_lossy()).unwrap();
         assert_eq!(remaining.pinned_apps.len(), 1);
         assert_eq!(remaining.pinned_apps[0].name, "Second");
+    }
+
+    #[test]
+    fn rejected_writes_preserve_the_snapshot_and_allow_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let service = QuickLaunchService::initialize(Arc::clone(&storage)).unwrap();
+        let [first, second, third] = ["First.exe", "Second.exe", "Third.exe"].map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, []).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        service.pin(first.clone(), None).unwrap();
+        service.pin(second.clone(), None).unwrap();
+        let original = serde_json::to_value(service.snapshot().unwrap()).unwrap();
+        let original_settings = storage.read_setting(SETTINGS_KEY).unwrap();
+        storage
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER reject_quick_launch BEFORE UPDATE ON application_settings
+                 WHEN OLD.key = 'quick_launch.pinned.v1'
+                 BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let assert_rejected = |result| {
+            assert!(matches!(result, Err(QuickLaunchError::Storage(_))));
+            assert_eq!(
+                serde_json::to_value(service.snapshot().unwrap()).unwrap(),
+                original
+            );
+            assert_eq!(
+                storage.read_setting(SETTINGS_KEY).unwrap(),
+                original_settings
+            );
+        };
+        assert_rejected(service.pin(third.clone(), None));
+        assert_rejected(service.unpin(&first));
+        assert_rejected(service.set_visible(&first, false));
+        assert_rejected(service.reorder(&first, &second));
+        assert_rejected(service.swap(&first, &second));
+        assert_rejected(service.update_tool_menu_preferences(ToolMenuPreferences {
+            layout: ToolMenuLayout::Dock,
+            keep_open_on_key_release: true,
+        }));
+        service.reorder(&first, &first).unwrap();
+        service.swap(&first, &first).unwrap();
+
+        storage
+            .transaction(|tx| {
+                tx.execute_batch("DROP TRIGGER reject_quick_launch")?;
+                Ok(())
+            })
+            .unwrap();
+        let saved = service.pin(third, None).unwrap();
+        assert_eq!(saved.pinned_apps.len(), 3);
+        let reopened = QuickLaunchService::initialize(storage)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::to_value(reopened).unwrap()
+        );
     }
 
     #[test]

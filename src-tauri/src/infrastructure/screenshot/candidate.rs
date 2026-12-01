@@ -200,7 +200,7 @@ mod windows_impl {
             let window_index = self
                 .windows
                 .iter()
-                .position(|window| contains(window.descriptor.bounds, point))?;
+                .position(|window| window.descriptor.bounds.contains(point))?;
             let descriptor = self.windows[window_index].descriptor;
 
             if !self.uia_snapshots.contains_key(&descriptor.handle)
@@ -462,7 +462,7 @@ mod windows_impl {
             .regions
             .iter()
             .copied()
-            .filter(|rect| contains(*rect, point))
+            .filter(|rect| rect.contains(point))
             .min_by_key(rect_area);
         let automation = uia_snapshot.and_then(|snapshot| {
             best_automation_candidate(snapshot, window.descriptor.bounds, point)
@@ -481,7 +481,7 @@ mod windows_impl {
             .enumerate()
             .filter_map(|(index, node)| {
                 let rect = automation_candidate_rect(snapshot, index)?;
-                if !contains(rect, point) {
+                if !rect.contains(point) {
                     return None;
                 }
                 let score = automation_candidate_score(snapshot, index, window_bounds);
@@ -894,7 +894,7 @@ mod windows_impl {
 
     fn frame_pixel(frame: &MonitorFrame, x: i32, y: i32) -> Option<[u8; 3]> {
         let bounds = frame.monitor.physical_bounds;
-        if !contains(bounds, PhysicalPoint::new(x, y)) {
+        if !bounds.contains(PhysicalPoint::new(x, y)) {
             return None;
         }
         let local_x = usize::try_from(x.checked_sub(bounds.left)?).ok()?;
@@ -1085,10 +1085,6 @@ mod windows_impl {
         let rect = PhysicalRect::new(left, top, right, bottom).ok()?;
         (rect.width()? >= MIN_CANDIDATE_EDGE && rect.height()? >= MIN_CANDIDATE_EDGE)
             .then_some(rect)
-    }
-
-    fn contains(rect: PhysicalRect, point: PhysicalPoint) -> bool {
-        point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
     }
 
     fn rect_area(rect: &PhysicalRect) -> u64 {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createClipboardClient, type ClipboardClient } from "../../src/app/clipboardClient";
 import { ClipboardController } from "../../src/app/clipboardController";
-import type { ClipboardHistoryItem, ClipboardHistoryResult } from "../../src/app/clipboardModel";
+import type { ClipboardHistoryItem, ClipboardHistoryResult } from "../../src/app/clipboardContract";
 
 const first: ClipboardHistoryItem = {
   id: "1",

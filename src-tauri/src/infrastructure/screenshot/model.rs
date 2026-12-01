@@ -48,6 +48,17 @@ impl PhysicalRect {
         positive_distance(self.top, self.bottom)
     }
 
+    pub fn contains(self, point: PhysicalPoint) -> bool {
+        point.x >= self.left && point.x < self.right && point.y >= self.top && point.y < self.bottom
+    }
+
+    pub fn clamp_point(self, point: PhysicalPoint) -> PhysicalPoint {
+        PhysicalPoint::new(
+            point.x.clamp(self.left, self.right - 1),
+            point.y.clamp(self.top, self.bottom - 1),
+        )
+    }
+
     pub fn intersection(self, other: Self) -> Option<Self> {
         Self::new(
             self.left.max(other.left),
@@ -263,6 +274,17 @@ impl CapturedImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangle_hit_testing_and_clamping_use_the_same_last_pixel() {
+        let rect = PhysicalRect::new(-8, -4, -2, 1).unwrap();
+        assert!(rect.contains(PhysicalPoint::new(-8, -4)));
+        assert!(!rect.contains(PhysicalPoint::new(-2, 0)));
+        assert!(!rect.contains(PhysicalPoint::new(-3, 1)));
+        let last = rect.clamp_point(PhysicalPoint::new(0, 2));
+        assert_eq!(last, PhysicalPoint::new(-3, 0));
+        assert!(rect.contains(last));
+    }
 
     fn monitor(id: &str, bounds: PhysicalRect) -> MonitorDescriptor {
         MonitorDescriptor {

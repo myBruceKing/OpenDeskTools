@@ -12,6 +12,7 @@ mod geometry;
 mod native_policy;
 
 use super::application::ApplicationRuntime;
+use super::clipboard_events::ClipboardHistoryEvent;
 use super::clipboard_surface_foreground::{self, ForegroundMonitorError};
 use super::debug_qa;
 use super::keyboard_hook::{KeyboardHookError, SurfaceNavigationKey};
@@ -51,11 +52,8 @@ const CLIPBOARD_SURFACE_CORNER_RADIUS: f64 = 12.0;
 const CLIPBOARD_SURFACE_CURSOR_GAP: f64 = 12.0;
 const DEFAULT_CLIPBOARD_SURFACE_UNDERLAY: ClipboardSurfaceUnderlayColor =
     ClipboardSurfaceUnderlayColor::new(0xe0, 0xde, 0xdc);
-const CLIPBOARD_SURFACE_STATE_EVENT: &str = "clipboard://history-changed";
 const CLIPBOARD_PREVIEW_STATE_EVENT: &str = "clipboard://preview-changed";
 const CLIPBOARD_SURFACE_NAVIGATION_EVENT: &str = "clipboard://surface-navigation";
-pub(crate) const CLIPBOARD_SURFACE_OPENED_CHANGE: &str = "surface_opened";
-pub(crate) const CLIPBOARD_SURFACE_CLOSED_CHANGE: &str = "surface_closed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipboardSurfaceUnderlayColor {
@@ -161,12 +159,6 @@ impl ClipboardSurfaceCloseReason {
             Self::InputSucceeded => "input_succeeded",
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClipboardSurfaceStateEvent {
-    change: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -535,7 +527,7 @@ pub fn show<R: Runtime>(
 }
 
 pub fn notify_opened<R: Runtime>(app: &AppHandle<R>) {
-    notify_state_or_log(app, CLIPBOARD_SURFACE_OPENED_CHANGE);
+    ClipboardHistoryEvent::SurfaceOpened.emit_to(app, CLIPBOARD_SURFACE_LABEL);
 }
 
 /// Hides first and clears the target only after the native window accepted the
@@ -586,7 +578,7 @@ pub fn close<R: Runtime>(
             debug_qa::trace!("surface Escape capture stopped");
         }
     }
-    notify_state_or_log(app, CLIPBOARD_SURFACE_CLOSED_CHANGE);
+    ClipboardHistoryEvent::SurfaceClosed.emit_to(app, CLIPBOARD_SURFACE_LABEL);
     debug_qa::trace!(format!("close success reason={}", reason.as_str()));
     Ok(())
 }
@@ -1034,19 +1026,6 @@ fn notify_preview_or_log<R: Runtime>(app: &AppHandle<R>, payload: ClipboardPrevi
         payload,
     ) {
         eprintln!("failed to emit clipboard preview state: {error}");
-    }
-}
-
-fn notify_state_or_log<R: Runtime>(app: &AppHandle<R>, change: &'static str) {
-    if app.get_webview_window(CLIPBOARD_SURFACE_LABEL).is_none() {
-        return;
-    }
-    if let Err(error) = app.emit_to(
-        CLIPBOARD_SURFACE_LABEL,
-        CLIPBOARD_SURFACE_STATE_EVENT,
-        ClipboardSurfaceStateEvent { change },
-    ) {
-        eprintln!("failed to emit clipboard surface {change} state: {error}");
     }
 }
 
@@ -2218,15 +2197,6 @@ mod tests {
         assert_eq!(
             CLIPBOARD_PREVIEW_SURFACE_ROUTE,
             "index.html#clipboard-preview-surface"
-        );
-        assert_eq!(CLIPBOARD_SURFACE_OPENED_CHANGE, "surface_opened");
-        assert_eq!(CLIPBOARD_SURFACE_CLOSED_CHANGE, "surface_closed");
-        assert_eq!(
-            serde_json::to_value(ClipboardSurfaceStateEvent {
-                change: CLIPBOARD_SURFACE_CLOSED_CHANGE,
-            })
-            .unwrap(),
-            serde_json::json!({ "change": "surface_closed" })
         );
         assert_eq!(
             serde_json::to_value(ClipboardPreviewStateEvent {

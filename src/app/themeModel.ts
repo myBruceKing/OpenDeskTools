@@ -1,3 +1,5 @@
+import { isRecord } from "./tauriPayload";
+
 export const THEME_MODES = ["system", "light", "dark"] as const;
 export const THEME_ACCENTS = [
   "#216bd9",
@@ -69,10 +71,6 @@ export type ThemeControllerState = {
   error: ThemeCommandError | null;
   warning: ThemeBroadcastWarning | null;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function isOneOf<T extends readonly string[]>(value: unknown, values: T): value is T[number] {
   return typeof value === "string" && values.includes(value as T[number]);

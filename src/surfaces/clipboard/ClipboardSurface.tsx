@@ -12,7 +12,7 @@ import type {
   ClipboardPreviewDebugEvent,
   ClipboardPreviewHoverChange,
   ClipboardSurfaceNavigationKey
-} from "../../app/clipboardClient";
+} from "../../app/clipboardContract";
 import type {
   ClipboardControllerState,
   ClipboardFilter,

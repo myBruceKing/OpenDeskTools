@@ -4,11 +4,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClipboardHistoryItem } from "../../src/app/clipboardContract";
 import {
   createClipboardLoadingState,
   createClipboardReadyViewModel,
-  type ClipboardControllerState,
-  type ClipboardHistoryItem
+  type ClipboardControllerState
 } from "../../src/app/clipboardModel";
 import { ClipboardPage } from "../../src/pages/clipboard/ClipboardPage";
 
