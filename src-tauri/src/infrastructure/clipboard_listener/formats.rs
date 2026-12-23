@@ -439,7 +439,7 @@ mod tests {
         ] {
             for height in [-2, 2] {
                 let mut dib = dib_header(1, height, 32, compression, 56);
-                for (field, value) in dib[40..56].chunks_exact_mut(4).zip([
+                for (field, value) in dib[40..56].as_chunks_mut::<4>().0.iter_mut().zip([
                     0x00ff_0000,
                     0x0000_ff00,
                     0x0000_00ff,
