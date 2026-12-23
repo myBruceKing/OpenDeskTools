@@ -6,8 +6,7 @@
 //! outside that event loop and terminates the unhealthy task instance with a
 //! non-zero exit code so Task Scheduler can start a clean replacement.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -17,53 +16,60 @@ pub const UNHEALTHY_RUNTIME_EXIT_CODE: i32 = 12;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
-struct StartupState {
-    completed: AtomicBool,
-    stage: Mutex<&'static str>,
-}
-
-#[derive(Debug, Clone)]
 pub struct StartupWatchdog {
-    state: Arc<StartupState>,
+    // Clearing the stage marks completion, even if it precedes the worker's wait.
+    stage: Mutex<Option<&'static str>>,
+    ready: Condvar,
 }
 
 impl StartupWatchdog {
-    pub fn start() -> Self {
-        let state = Arc::new(StartupState {
-            completed: AtomicBool::new(false),
-            stage: Mutex::new("tauri_builder"),
-        });
-        let worker_state = Arc::clone(&state);
+    pub fn start() -> Arc<Self> {
+        let watchdog = Arc::new(Self::new());
+        let worker = Arc::clone(&watchdog);
         let spawn_result = thread::Builder::new()
             .name("startup-watchdog".to_owned())
             .spawn(move || {
-                thread::sleep(STARTUP_TIMEOUT);
-                if worker_state.completed.load(Ordering::Acquire) {
-                    return;
+                if let Some(stage) = worker.wait_for_timeout(STARTUP_TIMEOUT) {
+                    diagnostics::write_startup_health("timed_out", stage);
+                    std::process::exit(UNHEALTHY_RUNTIME_EXIT_CODE);
                 }
-                let stage = worker_state
-                    .stage
-                    .lock()
-                    .map(|stage| *stage)
-                    .unwrap_or("stage_lock_unavailable");
-                diagnostics::write_startup_health("timed_out", stage);
-                std::process::exit(UNHEALTHY_RUNTIME_EXIT_CODE);
             });
         if let Err(error) = spawn_result {
             eprintln!("failed to start the startup watchdog: {error}");
         }
-        Self { state }
+        watchdog
+    }
+
+    fn new() -> Self {
+        Self {
+            stage: Mutex::new(Some("tauri_builder")),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn wait_for_timeout(&self, timeout: Duration) -> Option<&'static str> {
+        let stage = self.stage.lock().unwrap_or_else(|err| err.into_inner());
+        let (stage, _) = self
+            .ready
+            .wait_timeout_while(stage, timeout, |current| current.is_some())
+            .unwrap_or_else(|err| err.into_inner());
+        *stage
     }
 
     pub fn enter(&self, stage: &'static str) {
-        if let Ok(mut current) = self.state.stage.lock() {
+        if let Some(current) = self
+            .stage
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_mut()
+        {
             *current = stage;
         }
     }
 
     pub fn complete(&self) {
-        self.enter("ready");
-        self.state.completed.store(true, Ordering::Release);
+        *self.stage.lock().unwrap_or_else(|err| err.into_inner()) = None;
+        self.ready.notify_one();
         diagnostics::write_startup_health("ready", "ready");
     }
 }
@@ -73,30 +79,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stage_updates_do_not_mark_startup_complete() {
-        let state = Arc::new(StartupState {
-            completed: AtomicBool::new(false),
-            stage: Mutex::new("tauri_builder"),
-        });
-        let watchdog = StartupWatchdog { state };
-
+    fn timeout_reports_the_last_stage() {
+        let watchdog = StartupWatchdog::new();
         watchdog.enter("clipboard_surface");
-
-        assert_eq!(*watchdog.state.stage.lock().unwrap(), "clipboard_surface");
-        assert!(!watchdog.state.completed.load(Ordering::Acquire));
+        assert_eq!(
+            watchdog.wait_for_timeout(Duration::ZERO),
+            Some("clipboard_surface")
+        );
     }
 
     #[test]
-    fn completion_records_ready_and_releases_the_worker() {
-        let state = Arc::new(StartupState {
-            completed: AtomicBool::new(false),
-            stage: Mutex::new("main_window"),
+    fn completion_releases_the_worker_without_waiting_for_the_deadline() {
+        let watchdog = Arc::new(StartupWatchdog::new());
+        let worker = Arc::clone(&watchdog);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            tx.send(worker.wait_for_timeout(STARTUP_TIMEOUT)).unwrap();
         });
-        let watchdog = StartupWatchdog { state };
-
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(20)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
         watchdog.complete();
-
-        assert_eq!(*watchdog.state.stage.lock().unwrap(), "ready");
-        assert!(watchdog.state.completed.load(Ordering::Acquire));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), None);
+        handle.join().unwrap();
+        assert_eq!(watchdog.wait_for_timeout(Duration::ZERO), None);
     }
 }

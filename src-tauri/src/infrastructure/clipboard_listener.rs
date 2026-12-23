@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use super::clipboard::{
     file_names, is_common_image_file_name, ClipboardCaptureMetadata, ClipboardError,
-    ClipboardService, JS_MAX_SAFE_INTEGER,
+    ClipboardRecordResult, ClipboardService, JS_MAX_SAFE_INTEGER,
 };
 use super::image::ImageError;
 
@@ -267,6 +267,34 @@ trait ClipboardRecordTarget {
     }
 }
 
+impl ClipboardSourceMetadata {
+    fn captured_at(self, captured_at_ms: u64) -> ClipboardCaptureMetadata {
+        ClipboardCaptureMetadata {
+            captured_at_ms,
+            source_application: self.source_application,
+            source_process: self.source_process,
+            source_executable_path: self.source_executable_path,
+        }
+    }
+}
+
+impl From<Result<ClipboardRecordResult, ClipboardError>> for ListenerRecordOutcome {
+    fn from(result: Result<ClipboardRecordResult, ClipboardError>) -> Self {
+        match result {
+            Ok(result) => Self::Recorded {
+                retained: result.retained,
+            },
+            Err(
+                ClipboardError::Storage(_)
+                | ClipboardError::CorruptRecord
+                | ClipboardError::LifecycleLockPoisoned
+                | ClipboardError::Image(ImageError::Io(_) | ImageError::Storage(_)),
+            ) => Self::RetryableFailure,
+            Err(_) => Self::PermanentReject,
+        }
+    }
+}
+
 impl ClipboardRecordTarget for ClipboardService {
     fn record_listener_text(
         &self,
@@ -274,33 +302,8 @@ impl ClipboardRecordTarget for ClipboardService {
         captured_at_ms: u64,
         source: ClipboardSourceMetadata,
     ) -> ListenerRecordOutcome {
-        let source_icon = source
-            .source_executable_path
-            .as_deref()
-            .and_then(|path| self.cache_source_icon(path));
-        match self.record_text(
-            text,
-            ClipboardCaptureMetadata {
-                captured_at_ms,
-                source_application: source.source_application,
-                source_process: source.source_process,
-            },
-        ) {
-            Ok(result) => {
-                if let Some(item) = result.item.as_ref() {
-                    let _ = self.attach_source_icon(item.id, source_icon.as_deref());
-                }
-                ListenerRecordOutcome::Recorded {
-                    retained: result.retained,
-                }
-            }
-            Err(
-                ClipboardError::Storage(_)
-                | ClipboardError::CorruptRecord
-                | ClipboardError::LifecycleLockPoisoned,
-            ) => ListenerRecordOutcome::RetryableFailure,
-            Err(_) => ListenerRecordOutcome::PermanentReject,
-        }
+        self.record_text(text, source.captured_at(captured_at_ms))
+            .into()
     }
 
     fn record_listener_image(
@@ -309,38 +312,13 @@ impl ClipboardRecordTarget for ClipboardService {
         captured_at_ms: u64,
         source: ClipboardSourceMetadata,
     ) -> ListenerRecordOutcome {
-        let source_icon = source
-            .source_executable_path
-            .as_deref()
-            .and_then(|path| self.cache_source_icon(path));
-        match self.record_image(
+        self.record_image(
             image.width,
             image.height,
             image.rgba,
-            ClipboardCaptureMetadata {
-                captured_at_ms,
-                source_application: source.source_application,
-                source_process: source.source_process,
-            },
-        ) {
-            Ok(result) => {
-                if let Some(item) = result.item.as_ref() {
-                    let _ = self.attach_source_icon(item.id, source_icon.as_deref());
-                }
-                ListenerRecordOutcome::Recorded {
-                    retained: result.retained,
-                }
-            }
-            Err(
-                ClipboardError::Storage(_)
-                | ClipboardError::CorruptRecord
-                | ClipboardError::LifecycleLockPoisoned,
-            ) => ListenerRecordOutcome::RetryableFailure,
-            Err(ClipboardError::Image(ImageError::Io(_) | ImageError::Storage(_))) => {
-                ListenerRecordOutcome::RetryableFailure
-            }
-            Err(_) => ListenerRecordOutcome::PermanentReject,
-        }
+            source.captured_at(captured_at_ms),
+        )
+        .into()
     }
 
     fn record_listener_files(
@@ -349,33 +327,8 @@ impl ClipboardRecordTarget for ClipboardService {
         captured_at_ms: u64,
         source: ClipboardSourceMetadata,
     ) -> ListenerRecordOutcome {
-        let source_icon = source
-            .source_executable_path
-            .as_deref()
-            .and_then(|path| self.cache_source_icon(path));
-        match self.record_files(
-            files.paths,
-            ClipboardCaptureMetadata {
-                captured_at_ms,
-                source_application: source.source_application,
-                source_process: source.source_process,
-            },
-        ) {
-            Ok(result) => {
-                if let Some(item) = result.item.as_ref() {
-                    let _ = self.attach_source_icon(item.id, source_icon.as_deref());
-                }
-                ListenerRecordOutcome::Recorded {
-                    retained: result.retained,
-                }
-            }
-            Err(
-                ClipboardError::Storage(_)
-                | ClipboardError::CorruptRecord
-                | ClipboardError::LifecycleLockPoisoned,
-            ) => ListenerRecordOutcome::RetryableFailure,
-            Err(_) => ListenerRecordOutcome::PermanentReject,
-        }
+        self.record_files(files.paths, source.captured_at(captured_at_ms))
+            .into()
     }
 }
 

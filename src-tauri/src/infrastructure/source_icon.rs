@@ -39,6 +39,10 @@ pub enum SourceIconError {
 pub struct SourceIconService {
     directory: PathBuf,
     storage: std::sync::Arc<StorageService>,
+    // Only the last rendered icon is kept. Compare pixels, since the same
+    // executable path can acquire a new icon while the app is running.
+    #[cfg(windows)]
+    last_icon: std::sync::Mutex<Option<(Vec<u8>, String)>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -50,7 +54,12 @@ impl SourceIconService {
     pub fn initialize(storage: std::sync::Arc<StorageService>) -> Result<Self, SourceIconError> {
         let directory = storage.resolve_relative_path(ICON_DIRECTORY)?;
         fs::create_dir_all(&directory)?;
-        Ok(Self { directory, storage })
+        Ok(Self {
+            directory,
+            storage,
+            #[cfg(windows)]
+            last_icon: std::sync::Mutex::new(None),
+        })
     }
 
     pub fn cache_executable(&self, executable: &Path) -> Result<Option<String>, SourceIconError> {
@@ -75,42 +84,59 @@ impl SourceIconService {
             let Some(rgba) = extract_windows_icon(icon_path, icon_index) else {
                 return Ok(None);
             };
-            let png = encode_png(ICON_SIZE, ICON_SIZE, &rgba)?;
-            let hash = format!("{:x}", Sha256::digest(&png));
-            let file_name = format!("{hash}.png");
-            let destination = self.directory.join(&file_name);
-            if !destination.exists() {
-                let temp_name = format!(
-                    ".{hash}.{}.{}.tmp",
-                    std::process::id(),
-                    TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-                );
-                let temp = self.directory.join(temp_name);
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)?;
-                let write_result = (|| {
-                    file.write_all(&png)?;
-                    file.flush()?;
-                    file.sync_all()
-                })();
-                drop(file);
-                if let Err(error) = write_result {
-                    let _ = fs::remove_file(&temp);
+            self.cache_pixels(rgba).map(Some)
+        }
+    }
+
+    #[cfg(windows)]
+    fn cache_pixels(&self, rgba: Vec<u8>) -> Result<String, SourceIconError> {
+        let cached = self.last_icon.lock().ok().and_then(|last| {
+            last.as_ref()
+                .filter(|(pixels, _)| pixels == &rgba)
+                .map(|(_, name)| name.clone())
+        });
+        if let Some(name) = cached {
+            if self.directory.join(&name).is_file() {
+                return Ok(format!("{ICON_DIRECTORY}/{name}"));
+            }
+        }
+        let png = encode_png(ICON_SIZE, ICON_SIZE, &rgba)?;
+        let hash = format!("{:x}", Sha256::digest(&png));
+        let file_name = format!("{hash}.png");
+        let destination = self.directory.join(&file_name);
+        if !destination.exists() {
+            let temp_name = format!(
+                ".{hash}.{}.{}.tmp",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            );
+            let temp = self.directory.join(temp_name);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
+            let write_result = (|| {
+                file.write_all(&png)?;
+                file.flush()?;
+                file.sync_all()
+            })();
+            drop(file);
+            if let Err(error) = write_result {
+                let _ = fs::remove_file(&temp);
+                return Err(error.into());
+            }
+            if let Err(error) = fs::rename(&temp, &destination) {
+                let _ = fs::remove_file(&temp);
+                if !destination.exists() {
                     return Err(error.into());
                 }
-                if let Err(error) = fs::rename(&temp, &destination) {
-                    if destination.exists() {
-                        let _ = fs::remove_file(&temp);
-                    } else {
-                        let _ = fs::remove_file(&temp);
-                        return Err(error.into());
-                    }
-                }
             }
-            Ok(Some(format!("{ICON_DIRECTORY}/{file_name}")))
         }
+        let reference = format!("{ICON_DIRECTORY}/{file_name}");
+        if let Ok(mut last) = self.last_icon.lock() {
+            *last = Some((rgba, file_name));
+        }
+        Ok(reference)
     }
 
     pub fn read(&self, reference: &str) -> Result<Vec<u8>, SourceIconError> {
@@ -273,10 +299,8 @@ fn extract_windows_icon(icon_path: &Path, icon_index: i32) -> Option<Vec<u8>> {
                     (ICON_SIZE * ICON_SIZE * 4) as usize,
                 )
             };
-            let mut rgba = Vec::with_capacity(bgra.len());
-            for pixel in bgra.as_chunks::<4>().0.iter() {
-                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-            }
+            let mut rgba = vec![0; bgra.len()];
+            super::image::copy_swapping_red_blue(bgra, &mut rgba);
             result = Some(rgba);
         }
         unsafe { SelectObject(dc, previous) };
@@ -413,6 +437,25 @@ mod tests {
         assert!(!cached_png_is_compatible(
             &encode_png(32, 32, &vec![0; 32 * 32 * 4]).unwrap()
         ));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn repeated_pixels_reuse_the_reference_and_recreate_missing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let service = SourceIconService::initialize(storage).unwrap();
+        let mut pixels = vec![0; (ICON_SIZE * ICON_SIZE * 4) as usize];
+        let reference = service.cache_pixels(pixels.clone()).unwrap();
+        let png = service.read(&reference).unwrap();
+        assert_eq!(service.cache_pixels(pixels.clone()).unwrap(), reference);
+        fs::remove_file(temp.path().join(&reference)).unwrap();
+        assert_eq!(service.cache_pixels(pixels.clone()).unwrap(), reference);
+        assert_eq!(service.read(&reference).unwrap(), png);
+        pixels[3] = 255;
+        let changed = service.cache_pixels(pixels).unwrap();
+        assert_ne!(changed, reference);
+        assert_ne!(service.read(&changed).unwrap(), png);
     }
 
     #[test]

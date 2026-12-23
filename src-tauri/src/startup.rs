@@ -20,7 +20,7 @@ pub(super) fn initialize<R: Runtime>(
     app: &mut App<R>,
     primary_instance: Option<PrimaryInstance>,
     elevated_wake_requested: bool,
-    startup_watchdog: StartupWatchdog,
+    startup_watchdog: Arc<StartupWatchdog>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     startup_watchdog.enter("application_runtime");
     let qa_options = debug_qa::parse(std::env::args_os())?;

@@ -951,6 +951,7 @@ mod tests {
                     captured_at_ms: timestamp,
                     source_application: Some("TestEditor".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap()
@@ -1022,6 +1023,7 @@ mod tests {
                     captured_at_ms: 1,
                     source_application: Some("Explorer".to_owned()),
                     source_process: Some("explorer.exe".to_owned()),
+                    source_executable_path: None,
                 },
             )
             .unwrap()
@@ -1335,6 +1337,7 @@ mod tests {
                     captured_at_ms: 42,
                     source_application: None,
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap()

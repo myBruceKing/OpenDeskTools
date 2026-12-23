@@ -581,6 +581,7 @@ mod tests {
                     captured_at_ms: 10,
                     source_application: None,
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap();

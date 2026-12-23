@@ -1665,12 +1665,16 @@ mod windows_impl {
 
     fn dimmed_bgra(source: &[u8], overlay_alpha: u8) -> Vec<u8> {
         let retained = u16::from(255 - overlay_alpha);
-        let mut output = source.to_vec();
-        for pixel in output.as_chunks_mut::<4>().0 {
-            pixel[0] = ((u16::from(pixel[0]) * retained + 127) / 255) as u8;
-            pixel[1] = ((u16::from(pixel[1]) * retained + 127) / 255) as u8;
-            pixel[2] = ((u16::from(pixel[2]) * retained + 127) / 255) as u8;
-        }
+        let dim = |channel| ((u16::from(channel) * retained + 127) / 255) as u8;
+        let (pixels, remainder) = source.as_chunks::<4>();
+        let mut output = Vec::with_capacity(source.len().div_ceil(4));
+        output.extend(
+            pixels
+                .iter()
+                .map(|&[b, g, r, a]| [dim(b), dim(g), dim(r), a]),
+        );
+        let mut output = output.into_flattened();
+        output.extend_from_slice(remainder);
         output
     }
 
@@ -3119,6 +3123,9 @@ mod windows_impl {
                 dimmed_bgra(&[255, 128, 64, 255, 0, 10, 200, 128], 116),
                 vec![139, 70, 35, 255, 0, 5, 109, 128]
             );
+            let padded = [1, 2, 3, 17, 55, 66, 77];
+            assert_eq!(dimmed_bgra(&padded, 0), padded);
+            assert_eq!(dimmed_bgra(&padded, 255), [0, 0, 0, 17, 55, 66, 77]);
         }
 
         #[test]

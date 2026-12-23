@@ -154,25 +154,30 @@ pub(super) fn save_with_dialog(_samples: &[i16]) -> Result<Option<PathBuf>, Stri
     Err("当前平台不支持原生音频保存对话框。".to_owned())
 }
 
-fn encode_wav(samples: &[i16]) -> Vec<u8> {
+fn write_wav(writer: &mut impl Write, samples: &[i16]) -> std::io::Result<()> {
     let data_length = (samples.len() * 2) as u32;
-    let mut bytes = Vec::with_capacity(44 + data_length as usize);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_length).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16_u32.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    bytes.extend_from_slice(&2_u16.to_le_bytes());
-    bytes.extend_from_slice(&16_u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_length.to_le_bytes());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&(36 + data_length).to_le_bytes())?;
+    writer.write_all(b"WAVEfmt ")?;
+    writer.write_all(&16_u32.to_le_bytes())?;
+    writer.write_all(&1_u16.to_le_bytes())?;
+    writer.write_all(&1_u16.to_le_bytes())?;
+    writer.write_all(&SAMPLE_RATE.to_le_bytes())?;
+    writer.write_all(&(SAMPLE_RATE * 2).to_le_bytes())?;
+    writer.write_all(&2_u16.to_le_bytes())?;
+    writer.write_all(&16_u16.to_le_bytes())?;
+    writer.write_all(b"data")?;
+    writer.write_all(&data_length.to_le_bytes())?;
+
+    let mut buffer = [[0_u8; 2]; 4096];
+    for chunk in samples.chunks(buffer.len()) {
+        let bytes = &mut buffer[..chunk.len()];
+        for (encoded, sample) in bytes.iter_mut().zip(chunk) {
+            *encoded = sample.to_le_bytes();
+        }
+        writer.write_all(bytes.as_flattened())?;
     }
-    bytes
+    Ok(())
 }
 
 pub(super) fn save_wav_to_path(path: &Path, samples: &[i16]) -> Result<(), std::io::Error> {
@@ -189,7 +194,7 @@ pub(super) fn save_wav_to_path(path: &Path, samples: &[i16]) -> Result<(), std::
             .create_new(true)
             .open(&temporary)?;
         let mut writer = BufWriter::new(file);
-        writer.write_all(&encode_wav(samples))?;
+        write_wav(&mut writer, samples)?;
         writer.flush()?;
         writer.get_ref().sync_all()?;
         drop(writer);
@@ -308,7 +313,8 @@ mod tests {
 
     #[test]
     fn wav_header_and_samples_are_little_endian_pcm16_mono_at_sixteen_khz() {
-        let bytes = encode_wav(&[i16::MIN, 0, i16::MAX]);
+        let mut bytes = Vec::new();
+        write_wav(&mut bytes, &[i16::MIN, 0, i16::MAX]).unwrap();
         assert_eq!(bytes.len(), 50);
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 42);
@@ -329,12 +335,34 @@ mod tests {
     }
 
     #[test]
+    fn wav_samples_keep_their_order_across_blocks_and_a_partial_tail() {
+        let samples: Vec<i16> = (-4096..4097).collect();
+        let mut bytes = Vec::new();
+        write_wav(&mut bytes, &samples).unwrap();
+        let payload = &bytes[44..];
+        assert_eq!(payload.len(), samples.len() * 2);
+        assert_eq!(
+            payload.len(),
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize
+        );
+        assert!(payload
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
+            .eq(samples));
+    }
+
+    #[test]
     fn atomic_wav_save_replaces_successfully_and_cleans_failed_temporary_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("sample.wav");
         fs::write(&path, b"previous").unwrap();
         save_wav_to_path(&path, &[1, -2]).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), encode_wav(&[1, -2]));
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(&saved[..4], b"RIFF");
+        assert_eq!(&saved[44..], &[1, 0, 254, 255]);
         let invalid_destination = directory.path().join("directory.wav");
         fs::create_dir(&invalid_destination).unwrap();
         assert!(save_wav_to_path(&invalid_destination, &[3]).is_err());

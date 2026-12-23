@@ -686,6 +686,7 @@ mod tests {
                         captured_at_ms: 1,
                         source_application: None,
                         source_process: None,
+                        source_executable_path: None,
                     },
                 )
                 .unwrap();
@@ -740,6 +741,7 @@ mod tests {
                     captured_at_ms: now_ms - 8 * 24 * 60 * 60 * 1_000,
                     source_application: None,
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap();

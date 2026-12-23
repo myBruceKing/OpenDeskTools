@@ -86,17 +86,19 @@ pub struct ClipboardHistoryItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // The Win32 listener will construct this in the next clipboard slice.
 pub struct ClipboardCaptureMetadata {
     pub captured_at_ms: u64,
     pub source_application: Option<String>,
     pub source_process: Option<String>,
+    // Used only to extract the icon, never persisted or sent to the WebView.
+    pub source_executable_path: Option<PathBuf>,
 }
 
-#[derive(Debug)]
-struct ApplicationClipboardSource {
-    metadata: ClipboardCaptureMetadata,
-    executable_path: Option<PathBuf>,
+struct CapturedRecord<'a> {
+    kind: ClipboardContentKind,
+    value: &'a str,
+    hash: &'a str,
+    byte_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +128,6 @@ pub enum ClipboardWriteContent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Kept as the truthful listener-facing outcome before listener wiring exists.
 pub struct ClipboardRecordResult {
     pub retained: bool,
     pub item: Option<ClipboardHistoryItem>,
@@ -136,7 +137,6 @@ pub struct ClipboardRecordResult {
 pub enum ClipboardError {
     #[error("clipboard storage operation failed")]
     Storage(#[from] StorageError),
-    #[allow(dead_code)] // Produced by record_text once the listener is connected.
     #[error("clipboard text must not be empty")]
     EmptyText,
     #[error("clipboard text exceeds the supported byte limit")]
@@ -267,9 +267,7 @@ impl ClipboardService {
     ) -> Result<ClipboardRecordResult, ClipboardError> {
         let source =
             application_clipboard_source(current_timestamp_ms(), std::env::current_exe().ok());
-        let result = self.record_text(text, source.metadata)?;
-        self.attach_application_source_icon(&result, source.executable_path.as_deref());
-        Ok(result)
+        self.record_text(text, source)
     }
 
     /// Records an image produced by OpenDeskTools itself without relying on the
@@ -282,21 +280,7 @@ impl ClipboardService {
     ) -> Result<ClipboardRecordResult, ClipboardError> {
         let source =
             application_clipboard_source(current_timestamp_ms(), std::env::current_exe().ok());
-        let result = self.record_image(width, height, rgba, source.metadata)?;
-        self.attach_application_source_icon(&result, source.executable_path.as_deref());
-        Ok(result)
-    }
-
-    fn attach_application_source_icon(
-        &self,
-        result: &ClipboardRecordResult,
-        executable_path: Option<&Path>,
-    ) {
-        let Some(item) = result.item.as_ref() else {
-            return;
-        };
-        let source_icon = executable_path.and_then(|path| self.cache_source_icon(path));
-        let _ = self.attach_source_icon(item.id, source_icon.as_deref());
+        self.record_image(width, height, rgba, source)
     }
 
     /// Runs the persisted retention and capacity policy for an existing data
@@ -307,7 +291,6 @@ impl ClipboardService {
         self.apply_settings_retention_and_capacity()
     }
 
-    #[allow(dead_code)] // Intentionally not exposed as a frontend command.
     pub fn record_text(
         &self,
         text: String,
@@ -329,56 +312,20 @@ impl ClipboardService {
             return Err(ClipboardError::TextTooLarge);
         }
         validate_metadata(&metadata)?;
-        let byte_size = u64::try_from(text.len()).map_err(|_| ClipboardError::NumericRange)?;
-        validate_safe_integer(byte_size)?;
-        let captured_at_ms =
-            i64::try_from(metadata.captured_at_ms).map_err(|_| ClipboardError::NumericRange)?;
-        let byte_size = i64::try_from(byte_size).map_err(|_| ClipboardError::NumericRange)?;
         let content_hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let icon = self.verified_source_icon(&metadata);
         let _lifecycle = self.lock_image_lifecycle()?;
-
-        let (id, removed_images) = self.storage.transaction(|transaction| {
-            let id = transaction.query_row(
-                "INSERT INTO clipboard_history (
-                    content_type,
-                    text_content,
-                    file_path,
-                    content_hash,
-                    source_application,
-                    source_process,
-                    captured_at_ms,
-                    byte_size
-                 ) VALUES ('text', ?1, NULL, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(content_type, content_hash) DO UPDATE SET
-                    text_content = excluded.text_content,
-                    source_application = excluded.source_application,
-                    source_process = excluded.source_process,
-                    captured_at_ms = excluded.captured_at_ms,
-                    byte_size = excluded.byte_size,
-                    source_icon_path = NULL,
-                    content_revision = clipboard_history.content_revision + 1
-                 RETURNING id",
-                params![
-                    text,
-                    content_hash,
-                    metadata.source_application,
-                    metadata.source_process,
-                    captured_at_ms,
-                    byte_size
-                ],
-                |row| row.get::<_, i64>(0),
-            )?;
-
-            let removed_images = evict_excess(transaction, settings.max_items)?;
-            Ok((id, removed_images))
-        })?;
-        self.remove_image_references(removed_images);
-
-        let item = self.item_by_id(id)?;
-        Ok(ClipboardRecordResult {
-            retained: item.is_some(),
-            item,
-        })
+        self.save_record(
+            CapturedRecord {
+                kind: ClipboardContentKind::Text,
+                value: &text,
+                hash: &content_hash,
+                byte_size: text.len() as u64,
+            },
+            metadata,
+            icon,
+            settings.max_items,
+        )
     }
 
     pub fn record_image(
@@ -396,6 +343,7 @@ impl ClipboardService {
             });
         }
         validate_metadata(&metadata)?;
+        let icon = self.verified_source_icon(&metadata);
         let _lifecycle = self.lock_image_lifecycle()?;
         let stored = self.images.store_rgba(width, height, rgba.as_ref())?;
         #[cfg(test)]
@@ -403,52 +351,21 @@ impl ClipboardService {
             hook(&metadata);
         }
         validate_safe_integer(stored.byte_size)?;
-        let captured_at_ms =
-            i64::try_from(metadata.captured_at_ms).map_err(|_| ClipboardError::NumericRange)?;
-        let byte_size =
-            i64::try_from(stored.byte_size).map_err(|_| ClipboardError::NumericRange)?;
-        let transaction_result = self.storage.transaction(|transaction| {
-            let id = transaction.query_row(
-                "INSERT INTO clipboard_history (
-                    content_type, text_content, file_path, content_hash,
-                    source_application, source_process, captured_at_ms, byte_size
-                 ) VALUES ('image', NULL, ?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(content_type, content_hash) DO UPDATE SET
-                    file_path = excluded.file_path,
-                    source_application = excluded.source_application,
-                    source_process = excluded.source_process,
-                    captured_at_ms = excluded.captured_at_ms,
-                    byte_size = excluded.byte_size,
-                    source_icon_path = NULL,
-                    content_revision = clipboard_history.content_revision + 1
-                 RETURNING id",
-                params![
-                    stored.reference,
-                    stored.hash,
-                    metadata.source_application,
-                    metadata.source_process,
-                    captured_at_ms,
-                    byte_size
-                ],
-                |row| row.get::<_, i64>(0),
-            )?;
-            Ok((id, evict_excess(transaction, settings.max_items)?))
-        });
-        let (id, removed_images) = match transaction_result {
-            Ok(value) => value,
-            Err(error) => {
-                if stored.newly_created {
-                    self.cleanup_if_unreferenced(&stored.reference);
-                }
-                return Err(error.into());
-            }
-        };
-        self.remove_image_references(removed_images);
-        let item = self.item_by_id(id)?;
-        Ok(ClipboardRecordResult {
-            retained: item.is_some(),
-            item,
-        })
+        let result = self.save_record(
+            CapturedRecord {
+                kind: ClipboardContentKind::Image,
+                value: &stored.reference,
+                hash: &stored.hash,
+                byte_size: stored.byte_size,
+            },
+            metadata,
+            icon,
+            settings.max_items,
+        );
+        if result.is_err() && stored.newly_created {
+            self.cleanup_if_unreferenced(&stored.reference);
+        }
+        result
     }
 
     pub fn record_files(
@@ -471,37 +388,69 @@ impl ClipboardService {
             return Err(ClipboardError::InvalidFiles);
         }
         let content_hash = hash_file_paths(&validated.paths);
-        let captured_at_ms =
-            i64::try_from(metadata.captured_at_ms).map_err(|_| ClipboardError::NumericRange)?;
-        let byte_size =
-            i64::try_from(validated.byte_size).map_err(|_| ClipboardError::NumericRange)?;
+        let icon = self.verified_source_icon(&metadata);
         let _lifecycle = self.lock_image_lifecycle()?;
-        let (id, removed_images) = self.storage.transaction(|transaction| {
-            let id = transaction.query_row(
+        self.save_record(
+            CapturedRecord {
+                kind: ClipboardContentKind::Files,
+                value: &file_paths_json,
+                hash: &content_hash,
+                byte_size: validated.byte_size,
+            },
+            metadata,
+            icon,
+            settings.max_items,
+        )
+    }
+
+    fn save_record(
+        &self,
+        record: CapturedRecord<'_>,
+        metadata: ClipboardCaptureMetadata,
+        icon: Option<String>,
+        capacity: u32,
+    ) -> Result<ClipboardRecordResult, ClipboardError> {
+        let (text, image, files) = match record.kind {
+            ClipboardContentKind::Text => (Some(record.value), None, None),
+            ClipboardContentKind::Image => (None, Some(record.value), None),
+            ClipboardContentKind::Files => (None, None, Some(record.value)),
+        };
+        // Write the verified icon with its source. A second update by id could
+        // overwrite the icon of a newer copy of the same content.
+        let (id, removed_images) = self.storage.transaction(|tx| {
+            let mut insert = tx.prepare_cached(
                 "INSERT INTO clipboard_history (
                     content_type, text_content, file_path, file_paths_json, content_hash,
-                    source_application, source_process, captured_at_ms, byte_size
-                 ) VALUES ('files', NULL, NULL, ?1, ?2, ?3, ?4, ?5, ?6)
+                    source_application, source_process, captured_at_ms, byte_size, source_icon_path
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(content_type, content_hash) DO UPDATE SET
+                    text_content = excluded.text_content,
+                    file_path = excluded.file_path,
                     file_paths_json = excluded.file_paths_json,
                     source_application = excluded.source_application,
                     source_process = excluded.source_process,
                     captured_at_ms = excluded.captured_at_ms,
                     byte_size = excluded.byte_size,
-                    source_icon_path = NULL,
+                    source_icon_path = excluded.source_icon_path,
                     content_revision = clipboard_history.content_revision + 1
                  RETURNING id",
+            )?;
+            let id = insert.query_row(
                 params![
-                    file_paths_json,
-                    content_hash,
+                    record.kind.as_str(),
+                    text,
+                    image,
+                    files,
+                    record.hash,
                     metadata.source_application,
                     metadata.source_process,
-                    captured_at_ms,
-                    byte_size
+                    metadata.captured_at_ms,
+                    record.byte_size,
+                    icon
                 ],
                 |row| row.get::<_, i64>(0),
             )?;
-            Ok((id, evict_excess(transaction, settings.max_items)?))
+            Ok((id, evict_excess(tx, capacity)?))
         })?;
         self.remove_image_references(removed_images);
         let item = self.item_by_id(id)?;
@@ -509,6 +458,13 @@ impl ClipboardService {
             retained: item.is_some(),
             item,
         })
+    }
+
+    fn verified_source_icon(&self, metadata: &ClipboardCaptureMetadata) -> Option<String> {
+        let path = metadata.source_executable_path.as_deref()?;
+        let reference = self.source_icons.cache_executable(path).ok()??;
+        self.source_icons.read(&reference).ok()?;
+        Some(reference)
     }
 
     fn reconcile_history_if_due(&self) -> Result<(), ClipboardError> {
@@ -886,40 +842,17 @@ impl ClipboardService {
 
     pub fn source_icon_bytes(&self, id: i64) -> Result<Vec<u8>, ClipboardError> {
         validate_id(id)?;
-        let item = self.item_by_id(id)?.ok_or(ClipboardError::NotFound)?;
-        let reference = item
-            .source_icon_path
-            .as_deref()
+        let reference = self
+            .storage
+            .read(|connection| {
+                Ok(connection
+                    .prepare_cached("SELECT source_icon_path FROM clipboard_history WHERE id = ?1")?
+                    .query_row([id], |row| row.get::<_, Option<String>>(0))
+                    .optional()?)
+            })?
+            .ok_or(ClipboardError::NotFound)?
             .ok_or(SourceIconError::Unavailable)?;
-        self.source_icons.read(reference).map_err(Into::into)
-    }
-
-    pub(crate) fn cache_source_icon(&self, executable: &std::path::Path) -> Option<String> {
-        self.source_icons
-            .cache_executable(executable)
-            .ok()
-            .flatten()
-    }
-
-    pub(crate) fn attach_source_icon(
-        &self,
-        id: i64,
-        reference: Option<&str>,
-    ) -> Result<(), ClipboardError> {
-        let Some(reference) = reference else {
-            return Ok(());
-        };
-        // Validation is performed by a read through the controlled cache before a
-        // reference can be persisted. No executable path reaches SQLite.
-        let _ = self.source_icons.read(reference)?;
-        self.storage.transaction(|transaction| {
-            transaction.execute(
-                "UPDATE clipboard_history SET source_icon_path = ?1 WHERE id = ?2",
-                params![reference, id],
-            )?;
-            Ok(())
-        })?;
-        Ok(())
+        self.source_icons.read(&reference).map_err(Into::into)
     }
 
     pub fn content_for_write(&self, id: i64) -> Result<ClipboardWriteContent, ClipboardError> {
@@ -1409,7 +1342,7 @@ fn current_timestamp_ms() -> u64 {
 fn application_clipboard_source(
     captured_at_ms: u64,
     executable_path: Option<PathBuf>,
-) -> ApplicationClipboardSource {
+) -> ClipboardCaptureMetadata {
     let source_process = executable_path
         .as_deref()
         .and_then(Path::file_name)
@@ -1421,13 +1354,11 @@ fn application_clipboard_source(
         })
         .unwrap_or(APPLICATION_SOURCE_PROCESS_FALLBACK)
         .to_owned();
-    ApplicationClipboardSource {
-        metadata: ClipboardCaptureMetadata {
-            captured_at_ms,
-            source_application: Some(APPLICATION_SOURCE_NAME.to_owned()),
-            source_process: Some(source_process),
-        },
-        executable_path,
+    ClipboardCaptureMetadata {
+        captured_at_ms,
+        source_application: Some(APPLICATION_SOURCE_NAME.to_owned()),
+        source_process: Some(source_process),
+        source_executable_path: executable_path,
     }
 }
 
@@ -1463,6 +1394,7 @@ mod tests {
             captured_at_ms: timestamp,
             source_application: None,
             source_process: None,
+            source_executable_path: None,
         }
     }
 
@@ -1471,19 +1403,61 @@ mod tests {
         let executable = PathBuf::from(r"D:\Tools\OpenDeskTools\OpenDeskTools.exe");
         let source = application_clipboard_source(42, Some(executable.clone()));
 
-        assert_eq!(source.metadata.captured_at_ms, 42);
+        assert_eq!(source.captured_at_ms, 42);
+        assert_eq!(source.source_application.as_deref(), Some("OpenDeskTools"));
+        assert_eq!(source.source_process.as_deref(), Some("OpenDeskTools.exe"));
         assert_eq!(
-            source.metadata.source_application.as_deref(),
-            Some("OpenDeskTools")
-        );
-        assert_eq!(
-            source.metadata.source_process.as_deref(),
-            Some("OpenDeskTools.exe")
-        );
-        assert_eq!(
-            source.executable_path.as_deref(),
+            source.source_executable_path.as_deref(),
             Some(executable.as_path())
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn source_icon_is_inserted_with_the_record_and_cleared_on_a_copy_without_source() {
+        let (_temp, storage, service) = service();
+        storage
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER require_icon BEFORE INSERT ON clipboard_history
+                 WHEN NEW.source_process IS NOT NULL AND NEW.source_icon_path IS NULL
+                 BEGIN SELECT RAISE(FAIL, 'icon missing at insert'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let first = service
+            .record_application_text("copied".into())
+            .unwrap()
+            .item
+            .unwrap();
+        assert!(first
+            .source_icon_path
+            .as_deref()
+            .unwrap()
+            .starts_with("files/source-icons/"));
+        assert!(service
+            .source_icon_bytes(first.id)
+            .unwrap()
+            .starts_with(b"\x89PNG"));
+        service.set_favorite(first.id, true).unwrap();
+        let next = service
+            .record_text("copied".into(), metadata(42))
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(first.id, next.id);
+        assert_eq!(next.revision, first.revision + 1);
+        assert!(next.is_favorite);
+        assert!(next.source_icon_path.is_none());
+        assert!(matches!(
+            service.source_icon_bytes(next.id),
+            Err(ClipboardError::SourceIcon(SourceIconError::Unavailable))
+        ));
+        assert!(matches!(
+            service.source_icon_bytes(next.id + 1),
+            Err(ClipboardError::NotFound)
+        ));
     }
 
     #[test]
@@ -1585,6 +1559,7 @@ mod tests {
                     captured_at_ms: 1_720_000_000_123,
                     source_application: Some("Editor".to_owned()),
                     source_process: Some("editor.exe".to_owned()),
+                    source_executable_path: None,
                 },
             )
             .unwrap();
@@ -1622,6 +1597,7 @@ mod tests {
                     captured_at_ms: 30,
                     source_application: Some("Latest".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap()
@@ -1655,6 +1631,7 @@ mod tests {
                     captured_at_ms: 1,
                     source_application: Some("Notepad".to_owned()),
                     source_process: Some("NOTEPAD.EXE".to_owned()),
+                    source_executable_path: None,
                 },
             )
             .unwrap();
@@ -1876,6 +1853,7 @@ mod tests {
                     captured_at_ms: 10,
                     source_application: Some("Notes".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
             .unwrap()
@@ -1892,6 +1870,7 @@ mod tests {
                     captured_at_ms: 30,
                     source_application: None,
                     source_process: Some("NOTES.EXE".to_owned()),
+                    source_executable_path: None,
                 },
             )
             .unwrap();
@@ -2317,6 +2296,7 @@ mod tests {
                     captured_at_ms: 1,
                     source_application: Some("Fail".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
         });
@@ -2337,6 +2317,7 @@ mod tests {
                     captured_at_ms: 2,
                     source_application: Some("Success".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             );
             success_done_sender.send(()).unwrap();
@@ -2380,6 +2361,7 @@ mod tests {
                     captured_at_ms: 5,
                     source_application: Some("Fail".to_owned()),
                     source_process: None,
+                    source_executable_path: None,
                 },
             )
         });
@@ -2522,6 +2504,7 @@ mod tests {
                     captured_at_ms: JS_MAX_SAFE_INTEGER,
                     source_application: Some(source_application.clone()),
                     source_process: Some(source_process),
+                    source_executable_path: None,
                 },
             )
             .unwrap()
@@ -2563,6 +2546,7 @@ mod tests {
                     captured_at_ms: 1,
                     source_application: Some("界".repeat(MAX_SOURCE_APPLICATION_CHARS + 1)),
                     source_process: None,
+                    source_executable_path: None,
                 }
             ),
             Err(ClipboardError::SourceApplicationTooLong)
@@ -2574,6 +2558,7 @@ mod tests {
                     captured_at_ms: 1,
                     source_application: None,
                     source_process: Some("🙂".repeat(MAX_SOURCE_PROCESS_CHARS + 1)),
+                    source_executable_path: None,
                 }
             ),
             Err(ClipboardError::SourceProcessTooLong)
