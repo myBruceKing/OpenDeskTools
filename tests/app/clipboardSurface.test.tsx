@@ -3,7 +3,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as historyItem from "../../src/components/patterns/ClipboardHistoryItem";
 import type { ClipboardHistoryItem } from "../../src/app/clipboardContract";
 import {
   createClipboardReadyViewModel,
@@ -452,6 +453,58 @@ describe("ClipboardSurface", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("navigates without rerendering unchanged row contents and updates changed actions", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const state = readyState(Array.from({ length: 100 }, (_, index) => ({
+      ...items[0], id: String(index + 1), textContent: `Record ${index + 1}`
+    })));
+    const rowContent = vi.spyOn(historyItem, "ClipboardHistoryRowContent");
+    onTestFinished(() => rowContent.mockRestore());
+    await render(state);
+    expect(rowContent).toHaveBeenCalledTimes(100);
+    rowContent.mockClear();
+    for (let index = 0; index < 20; index++) {
+      await act(async () => surfaceNavigationListener!("arrow_down"));
+    }
+    expect(rowContent.mock.calls.length).toBe(0);
+    await act(async () => vi.advanceTimersToNextFrame());
+    expect(rowContent.mock.calls.length).toBe(0);
+    const row = host.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')!;
+    expect(row.textContent).toContain("Record 21");
+    expect(row.tabIndex).toBe(0);
+    expect(onOpenPreview).toHaveBeenLastCalledWith("21");
+    expect(document.activeElement).toBe(document.body);
+
+    const updatedItems = state.viewModel.items.map((item) => (
+      item.id === "21" ? { ...item, title: "Renamed", time: "11:42:07", favorite: true, sourceIconAvailable: true } : item
+    ));
+    const updated = { ...state, viewModel: { ...state.viewModel, items: updatedItems } };
+    await render({ ...updated, pendingItemIds: ["21"] });
+    const favorite = row.querySelector<HTMLButtonElement>('button[aria-label="取消收藏 Renamed"]')!;
+    expect(rowContent).toHaveBeenCalledTimes(1);
+    expect(row.textContent).toContain("11:42:07");
+    expect(loadSourceIcon).toHaveBeenLastCalledWith("21");
+    expect(row.getAttribute("aria-busy")).toBe("true");
+    expect(favorite.disabled).toBe(true);
+    await act(async () => surfaceNavigationListener!("enter"));
+    expect(onInput).not.toHaveBeenCalled();
+    await render(updated);
+    expect(favorite.disabled).toBe(false);
+    await act(async () => favorite.click());
+    expect(onSetFavorite).toHaveBeenLastCalledWith("21", false);
+
+    await act(async () => {
+      surfaceNavigationListener!("arrow_down");
+      surfaceNavigationListener!("arrow_down");
+      surfaceNavigationListener!("enter");
+    });
+    expect(onInput).toHaveBeenCalledExactlyOnceWith("23");
+    await act(async () => vi.advanceTimersToNextFrame());
+    expect(onOpenPreview).toHaveBeenLastCalledWith("23");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("navigates the no-activate surface globally without moving focus into the WebView", async () => {
     const history = Array.from({ length: 12 }, (_, index): ClipboardHistoryItem => ({
       ...items[0],
@@ -487,6 +540,7 @@ describe("ClipboardSurface", () => {
 
     expect(onInput).toHaveBeenCalledWith("1");
     expect(document.activeElement).toBe(document.body);
+    await act(async () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())));
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
   });
 

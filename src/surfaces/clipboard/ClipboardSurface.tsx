@@ -1,6 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Dismiss20Regular } from "@fluentui/react-icons";
 import {
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -56,6 +58,28 @@ type ClipboardSurfaceProps = {
 function optionId(id: string) {
   return `clipboard-surface-option-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
+
+const SurfaceRowContent = memo(function SurfaceRowContent({
+  item, pending, loadSourceIcon, onSetFavorite, onRequestDelete
+}: {
+  item: ClipboardItemViewModel;
+  pending: boolean;
+  loadSourceIcon: LoadClipboardSourceIcon;
+  onSetFavorite: ClipboardSurfaceProps["onSetFavorite"];
+  onRequestDelete: (id: string) => void;
+}) {
+  return (
+    <ClipboardHistoryRowContent
+      className={styles.rowContent}
+      item={item}
+      loadSourceIcon={loadSourceIcon}
+      favoriteDisabled={pending}
+      deleteDisabled={pending}
+      onToggleFavorite={() => onSetFavorite(item.id, !item.favorite)}
+      onDelete={() => onRequestDelete(item.id)}
+    />
+  );
+});
 
 function previewFailureMessage(action: "open" | "close" | "subscribe", error: unknown) {
   const detail = error instanceof Error && error.message.trim().length > 0
@@ -164,7 +188,7 @@ export function ClipboardSurface({
     if (previewId && !items.some((item) => item.id === previewId)) closePreviewNow();
   }, [deleteId, items, menu, previewId, state.viewModel.items]);
 
-  const tracePreview = (event: ClipboardPreviewDebugEvent, recordId = previewIdRef.current) => {
+  const tracePreview = useCallback((event: ClipboardPreviewDebugEvent, recordId = previewIdRef.current) => {
     const debugBuild = typeof __ODT_DEBUG_BUILD__ === "boolean" ? __ODT_DEBUG_BUILD__ : import.meta.env.DEV;
     if (!debugBuild) {
       return;
@@ -172,9 +196,9 @@ export function ClipboardSurface({
     void onTracePreviewDebug(event, recordId).catch((error) => {
       console.error("Failed to write clipboard preview debug trace", error);
     });
-  };
+  }, [onTracePreviewDebug]);
 
-  const queuePreviewCommand = (
+  const queuePreviewCommand = useCallback((
     nextPreviewId: string | null,
     traceRecordId = nextPreviewId
   ) => {
@@ -198,16 +222,16 @@ export function ClipboardSurface({
       }
     };
     previewCommandTail.current = previewCommandTail.current.then(run, run);
-  };
+  }, [onOpenPreview, onClosePreview, tracePreview]);
 
-  const closePreviewNow = () => {
+  const closePreviewNow = useCallback(() => {
     if (previewCloseTimer.current !== null) window.clearTimeout(previewCloseTimer.current);
     previewCloseTimer.current = null;
     const closingPreviewId = previewIdRef.current;
     previewIdRef.current = null;
     setPreviewId(null);
     if (closingPreviewId !== null) queuePreviewCommand(null, closingPreviewId);
-  };
+  }, [queuePreviewCommand]);
   const schedulePreviewClose = () => {
     if (previewCloseTimer.current !== null) window.clearTimeout(previewCloseTimer.current);
     tracePreview("close_scheduled");
@@ -318,11 +342,11 @@ export function ClipboardSurface({
     else selectItemWithoutActivation(item.id);
   };
 
-  const requestDelete = (id: string) => {
+  const requestDelete = useCallback((id: string) => {
     closePreviewNow();
     setMenu(null);
     setDeleteId(id);
-  };
+  }, [closePreviewNow]);
 
   const resetTransientLayers = () => {
     closePreviewNow();
@@ -564,14 +588,12 @@ export function ClipboardSurface({
                 }
               }}
             >
-              <ClipboardHistoryRowContent
-                className={styles.rowContent}
+              <SurfaceRowContent
                 item={item}
+                pending={pending}
                 loadSourceIcon={loadSourceIcon}
-                favoriteDisabled={pending}
-                deleteDisabled={pending}
-                onToggleFavorite={() => onSetFavorite(item.id, !item.favorite)}
-                onDelete={() => requestDelete(item.id)}
+                onSetFavorite={onSetFavorite}
+                onRequestDelete={requestDelete}
               />
             </div>
           );

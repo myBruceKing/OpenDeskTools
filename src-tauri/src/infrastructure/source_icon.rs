@@ -63,25 +63,14 @@ impl SourceIconService {
     }
 
     pub fn cache_executable(&self, executable: &Path) -> Result<Option<String>, SourceIconError> {
-        self.cache_icon(executable, 0)
-    }
-
-    /// Caches a concrete Shell icon location. Shortcut resolution supplies an
-    /// explicit resource path and index; ordinary clipboard sources use index
-    /// zero through [`Self::cache_executable`].
-    pub fn cache_icon(
-        &self,
-        icon_path: &Path,
-        icon_index: i32,
-    ) -> Result<Option<String>, SourceIconError> {
         #[cfg(not(windows))]
         {
-            let _ = (icon_path, icon_index);
+            let _ = executable;
             Ok(None)
         }
         #[cfg(windows)]
         {
-            let Some(rgba) = extract_windows_icon(icon_path, icon_index) else {
+            let Some(rgba) = extract_windows_icon(executable, 0) else {
                 return Ok(None);
             };
             self.cache_pixels(rgba).map(Some)
@@ -203,6 +192,21 @@ impl SourceIconService {
             };
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+/// Launcher icons have no history reference and need not be persisted.
+pub(super) fn shell_icon_png(path: &Path, index: i32) -> Result<Option<Vec<u8>>, SourceIconError> {
+    #[cfg(windows)]
+    {
+        extract_windows_icon(path, index)
+            .map(|rgba| encode_png(ICON_SIZE, ICON_SIZE, &rgba))
+            .transpose()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, index);
+        Ok(None)
     }
 }
 

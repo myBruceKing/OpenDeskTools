@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::source_icon::{SourceIconError, SourceIconService};
+use super::source_icon::{shell_icon_png, SourceIconError};
 use super::storage::{StorageError, StorageService};
 
 const SETTINGS_KEY: &str = "quick_launch.pinned.v1";
@@ -137,9 +137,17 @@ pub enum QuickLaunchError {
 }
 
 #[derive(Debug)]
+struct CachedIcon {
+    location: (String, i32),
+    modified: std::time::SystemTime,
+    size: u64,
+    png: Vec<u8>,
+}
+
+#[derive(Debug)]
 pub struct QuickLaunchService {
     storage: Arc<StorageService>,
-    icons: SourceIconService,
+    icons: Mutex<VecDeque<CachedIcon>>,
     state: StoredQuickLaunchState,
     discovered: Mutex<Vec<SavedQuickLaunchApp>>,
 }
@@ -154,7 +162,7 @@ impl QuickLaunchService {
             Err(error) => return Err(error),
         };
         Ok(Self {
-            icons: SourceIconService::initialize(Arc::clone(&storage))?,
+            icons: Mutex::default(),
             storage,
             state,
             discovered: Mutex::new(Vec::new()),
@@ -230,6 +238,9 @@ impl QuickLaunchService {
             .discovered
             .lock()
             .map_err(|_| QuickLaunchError::DiscoveryState)? = discovered;
+        if let Ok(mut icons) = self.icons.lock() {
+            icons.clear();
+        }
         self.snapshot()
     }
 
@@ -360,12 +371,41 @@ impl QuickLaunchService {
     }
 
     pub fn icon_bytes(&self, path: &str) -> Result<Vec<u8>, QuickLaunchError> {
-        let (icon_path, icon_index) = self.icon_location(path)?;
-        let reference = self
-            .icons
-            .cache_icon(Path::new(&icon_path), icon_index)?
-            .ok_or(QuickLaunchError::Unavailable)?;
-        self.icons.read(&reference).map_err(Into::into)
+        let location = self.icon_location(path)?;
+        let resource = Path::new(&location.0);
+        let load = || shell_icon_png(resource, location.1)?.ok_or(QuickLaunchError::Unavailable);
+        // The Shell may still resolve an icon when file metadata isn't available.
+        let Ok(metadata) = resource.metadata() else {
+            return load();
+        };
+        let Ok(modified) = metadata.modified() else {
+            return load();
+        };
+        let size = metadata.len();
+        if let Ok(icons) = self.icons.lock() {
+            if let Some(hit) = icons
+                .iter()
+                .find(|i| i.location == location && i.modified == modified && i.size == size)
+            {
+                return Ok(hit.png.clone());
+            }
+        }
+
+        // Keep blocking Shell calls outside the lock. Bound the cache to one full pinned list.
+        let png = load()?;
+        if let Ok(mut icons) = self.icons.lock() {
+            icons.retain(|i| i.location != location);
+            if icons.len() == MAX_PINNED_APPS {
+                icons.pop_front();
+            }
+            icons.push_back(CachedIcon {
+                location,
+                modified,
+                size,
+                png: png.clone(),
+            });
+        }
+        Ok(png)
     }
 
     fn icon_location(&self, path: &str) -> Result<(String, i32), QuickLaunchError> {
@@ -374,14 +414,14 @@ impl QuickLaunchService {
                 .find(|app| app.matches_path(path))
                 .map(|app| (app.effective_icon_path().to_owned(), app.icon_index))
         };
-        let pinned = find_icon(&self.lock_state()?.pinned_apps);
+        if let Some(location) = find_icon(&self.lock_state()?.pinned_apps) {
+            return Ok(location);
+        }
         let discovered = self
             .discovered
             .lock()
             .map_err(|_| QuickLaunchError::DiscoveryState)?;
-        pinned
-            .or_else(|| find_icon(&discovered))
-            .ok_or(QuickLaunchError::Unavailable)
+        find_icon(&discovered).ok_or(QuickLaunchError::Unavailable)
     }
 
     fn to_view_model(&self, app: SavedQuickLaunchApp) -> QuickLaunchApp {
@@ -1111,7 +1151,9 @@ mod tests {
             });
         }
         *service.discovered.lock().unwrap() = discovered;
+        let started = std::time::Instant::now();
         let expected = service.icon_bytes(&executable).unwrap();
+        let first = started.elapsed().as_micros();
         let mut timings = Vec::new();
         for _ in 0..31 {
             let started = std::time::Instant::now();
@@ -1120,9 +1162,12 @@ mod tests {
             assert_eq!(actual, expected);
         }
         timings.sort_unstable();
+        let files = std::fs::read_dir(temp.path().join("files/source-icons"))
+            .map(|entries| entries.count())
+            .unwrap_or_default();
         eprintln!(
-            "ICON_MEASURE median={}us p90={}us requests=31 discovered={}",
-            timings[15], timings[27], MAX_DISCOVERED_APPS
+            "ICON_MEASURE first={first}us median={}us p90={}us requests=31 discovered={} files={files} png={:x}",
+            timings[15], timings[27], MAX_DISCOVERED_APPS, Sha256::digest(&expected)
         );
     }
 
@@ -1218,5 +1263,55 @@ mod tests {
             .unwrap();
         let icon = service.icon_bytes(&executable).unwrap();
         assert!(icon.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(service.icon_bytes(&executable).unwrap(), icon);
+        assert!(!temp.path().join("files/source-icons").exists());
+
+        service.unpin(&executable).unwrap();
+        assert!(matches!(
+            service.icon_bytes(&executable),
+            Err(QuickLaunchError::Unavailable)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shortcut_icons_follow_the_resource_file_and_cache_stays_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let service = QuickLaunchService::initialize(storage).unwrap();
+        let executable = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        service.pin(executable.clone(), None).unwrap();
+        let resource = temp.path().join("launcher.ico");
+        let mut bytes = include_bytes!("../../icons/icon.ico").to_vec();
+        std::fs::write(&resource, &bytes).unwrap();
+        service.lock_state().unwrap().pinned_apps[0].icon_path =
+            resource.to_string_lossy().into_owned();
+        let png = service.icon_bytes(&executable).unwrap();
+        assert_eq!(png, shell_icon_png(&resource, 0).unwrap().unwrap());
+
+        // A trailing byte changes the resource size without invalidating its ICO frames.
+        bytes.push(0);
+        std::fs::write(&resource, &bytes).unwrap();
+        assert_eq!(service.icon_bytes(&executable).unwrap(), png);
+        let cache = service.icons.lock().unwrap();
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache[0].size, bytes.len() as u64);
+        drop(cache);
+
+        for index in 0..MAX_PINNED_APPS {
+            let path = temp.path().join(format!("{index}.ico"));
+            std::fs::copy(&resource, &path).unwrap();
+            service.lock_state().unwrap().pinned_apps[0].icon_path =
+                path.to_string_lossy().into_owned();
+            assert_eq!(service.icon_bytes(&executable).unwrap(), png);
+        }
+        let cache = service.icons.lock().unwrap();
+        assert_eq!(cache.len(), MAX_PINNED_APPS);
+        assert!(cache
+            .iter()
+            .all(|icon| Path::new(&icon.location.0) != resource));
     }
 }
