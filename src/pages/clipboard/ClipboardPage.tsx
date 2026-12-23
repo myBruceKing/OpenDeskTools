@@ -4,7 +4,7 @@ import {
   Search20Regular,
   Warning20Regular
 } from "@fluentui/react-icons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { ClipboardMonitoringState, ClipboardSettings } from "../../app/clipboardContract";
 import {
@@ -48,14 +48,14 @@ function historyOptionId(id: string) {
   return `clipboard-history-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
 
-function HistoryRow({
+const HistoryRow = memo(function HistoryRow({
   item,
   selected,
   favoriteDisabled,
   deleteDisabled,
   loadSourceIcon,
   onSelect,
-  onToggleFavorite,
+  onSetFavorite,
   onDelete
 }: {
   item: ClipboardItemViewModel;
@@ -63,9 +63,9 @@ function HistoryRow({
   favoriteDisabled: boolean;
   deleteDisabled: boolean;
   loadSourceIcon: LoadClipboardSourceIcon;
-  onSelect: () => void;
-  onToggleFavorite: () => void;
-  onDelete: () => void;
+  onSelect: (id: string) => void;
+  onSetFavorite: ClipboardPageProps["onSetFavorite"];
+  onDelete: (id: string) => void;
 }) {
   return (
     <ListRow
@@ -73,7 +73,7 @@ function HistoryRow({
       className={[styles.historyRow, selected ? styles.historyRowSelected : ""].filter(Boolean).join(" ")}
       role="option"
       aria-selected={selected}
-      onClick={onSelect}
+      onClick={() => onSelect(item.id)}
     >
       <ClipboardHistoryRowContent
         className={styles.historyRowContent}
@@ -81,12 +81,12 @@ function HistoryRow({
         loadSourceIcon={loadSourceIcon}
         favoriteDisabled={favoriteDisabled}
         deleteDisabled={deleteDisabled}
-        onToggleFavorite={onToggleFavorite}
-        onDelete={onDelete}
+        onToggleFavorite={() => onSetFavorite(item.id, !item.favorite)}
+        onDelete={() => onDelete(item.id)}
       />
     </ListRow>
   );
-}
+});
 
 function Toolbar({
   query,
@@ -159,7 +159,7 @@ function HistoryPanel({
   canDelete,
   loadSourceIcon,
   onSelect,
-  onToggleFavorite,
+  onSetFavorite,
   onDelete
 }: {
   items: ClipboardItemViewModel[];
@@ -172,12 +172,16 @@ function HistoryPanel({
   canDelete: boolean;
   loadSourceIcon: LoadClipboardSourceIcon;
   onSelect: (id: string) => void;
-  onToggleFavorite: (id: string) => void;
+  onSetFavorite: ClipboardPageProps["onSetFavorite"];
   onDelete: (id: string) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleteItem = deleteId ? items.find((item) => item.id === deleteId) ?? null : null;
+  const selectRow = useCallback((id: string) => {
+    onSelect(id);
+    listRef.current?.focus();
+  }, [onSelect]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -261,12 +265,9 @@ function HistoryPanel({
               deleteDisabled={!canDelete || pendingItemIds.includes(item.id)}
               loadSourceIcon={loadSourceIcon}
               key={item.id}
-              onSelect={() => {
-                onSelect(item.id);
-                listRef.current?.focus();
-              }}
-              onToggleFavorite={() => onToggleFavorite(item.id)}
-              onDelete={() => setDeleteId(item.id)}
+              onSelect={selectRow}
+              onSetFavorite={onSetFavorite}
+              onDelete={setDeleteId}
             />
           ))
         )}
@@ -625,12 +626,6 @@ export function ClipboardPage({
     selectedItem?.kind === "image" ? selectedItem.id : null,
     loadImage
   );
-  const toggleFavorite = (id: string) => {
-    const item = viewModel.items.find((candidate) => candidate.id === id);
-    if (item) {
-      onSetFavorite(id, !item.favorite);
-    }
-  };
   const emptyStatusMessage = state.status === "loading"
     ? "正在加载剪贴板历史…"
     : state.status === "unavailable"
@@ -675,7 +670,7 @@ export function ClipboardPage({
           canDelete={canDelete}
           loadSourceIcon={loadSourceIcon}
           onSelect={setSelectedId}
-          onToggleFavorite={toggleFavorite}
+          onSetFavorite={onSetFavorite}
           onDelete={(id) => {
             if (selectedItem?.id === id && selectedItem.kind === "image") {
               imagePreview.release();

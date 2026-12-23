@@ -95,7 +95,7 @@ const MENU_OPACITY_50: usize = 7;
 const MENU_CLOSE: usize = 8;
 const HGDI_ERROR: HGDIOBJ = -1isize as HGDIOBJ;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PinImageData {
     pub width: u32,
     pub height: u32,
@@ -476,7 +476,7 @@ impl RuntimeState {
         self.next_pin_id = self.next_pin_id.wrapping_add(1).max(1);
         let mut context = Box::new(PinWindowContext {
             pin_id,
-            image,
+            image: Arc::new(image),
             geometry,
             opacity: 255,
             interaction: None,
@@ -558,7 +558,7 @@ impl RuntimeState {
 struct PinWindowContext {
     #[allow(dead_code)]
     pin_id: u64,
-    image: PinImageData,
+    image: Arc<PinImageData>,
     geometry: PinGeometry,
     opacity: u8,
     interaction: Option<PinInteraction>,
@@ -1068,30 +1068,11 @@ fn apply_context_menu_command(window: HWND, context: &mut PinWindowContext, comm
             y: context.geometry.y + context.geometry.height / 2,
         });
     match command {
-        MENU_COPY_IMAGE => {
-            dispatch_clipboard_write(
-                window,
-                Arc::clone(&context.clipboard_writer),
-                context.suppressor.clone(),
-                ClipboardWriteContent::Image {
-                    width: context.image.width,
-                    height: context.image.height,
-                    rgba: context.image.rgba.clone(),
-                },
-            );
-        }
-        MENU_COPY_TEXT => {
-            if let Some(text) = context.image.source_text.clone() {
-                dispatch_clipboard_write(
-                    window,
-                    Arc::clone(&context.clipboard_writer),
-                    context.suppressor.clone(),
-                    ClipboardWriteContent::Text(text),
-                );
-            }
+        MENU_COPY_IMAGE | MENU_COPY_TEXT => {
+            dispatch_clipboard_write(window, context, command);
         }
         MENU_SAVE => {
-            let image = context.image.clone();
+            let image = Arc::clone(&context.image);
             let _ = thread::Builder::new()
                 .name("pin-image-save".to_owned())
                 .spawn(move || {
@@ -1141,19 +1122,30 @@ fn apply_context_menu_command(window: HWND, context: &mut PinWindowContext, comm
     }
 }
 
-fn dispatch_clipboard_write(
-    owner_window: HWND,
-    writer: Arc<ClipboardWriter>,
-    suppressor: ClipboardSequenceSuppressor,
-    content: ClipboardWriteContent,
-) {
+fn dispatch_clipboard_write(owner_window: HWND, context: &PinWindowContext, command: usize) {
     let owner_window = owner_window as usize;
+    let image = Arc::clone(&context.image);
+    let writer = Arc::clone(&context.clipboard_writer);
+    let suppressor = context.suppressor.clone();
     let _ = thread::Builder::new()
         .name("pin-surface-copy".to_owned())
         .spawn(move || {
-            let _ = writer.replace_current(owner_window, &content, |sequence| {
-                suppressor.suppress_sequence(sequence)
-            });
+            let suppress = |sequence| suppressor.suppress_sequence(sequence);
+            if command == MENU_COPY_IMAGE {
+                let _ = writer.replace_image(
+                    owner_window,
+                    image.width,
+                    image.height,
+                    &image.rgba,
+                    suppress,
+                );
+            } else if let Some(text) = &image.source_text {
+                let _ = writer.replace_current(
+                    owner_window,
+                    &ClipboardWriteContent::Text(text.clone()),
+                    suppress,
+                );
+            }
         });
 }
 

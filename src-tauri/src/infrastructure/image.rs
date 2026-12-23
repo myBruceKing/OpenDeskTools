@@ -160,13 +160,23 @@ impl ImageService {
 
     pub fn read(&self, reference: &str) -> Result<Vec<u8>, ImageError> {
         let bytes = self.read_verified_bytes(reference)?;
-        decode_png(&bytes)?;
+        // Consume the whole frame, including the end of IDAT, without retaining its pixels.
+        let mut reader = png_reader(&bytes)?;
+        while reader
+            .next_row()
+            .map_err(|_| ImageError::Corrupt)?
+            .is_some()
+        {}
         Ok(bytes)
     }
 
     pub fn decode_rgba(&self, reference: &str) -> Result<DecodedImage, ImageError> {
         let bytes = self.read_verified_bytes(reference)?;
-        let (frame, rgba) = decode_png(&bytes)?;
+        let mut reader = png_reader(&bytes)?;
+        let mut rgba = vec![0; reader.output_buffer_size()];
+        let frame = reader
+            .next_frame(&mut rgba)
+            .map_err(|_| ImageError::Corrupt)?;
         if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
             return Err(ImageError::Corrupt);
         }
@@ -287,12 +297,12 @@ fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
-fn decode_png(bytes: &[u8]) -> Result<(png::OutputInfo, Vec<u8>), ImageError> {
+fn png_reader(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, ImageError> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(ImageError::Corrupt);
     }
     let decoder = png::Decoder::new(Cursor::new(bytes));
-    let mut reader = decoder.read_info().map_err(|_| ImageError::Corrupt)?;
+    let reader = decoder.read_info().map_err(|_| ImageError::Corrupt)?;
     let info = reader.info();
     let pixels = u64::from(info.width)
         .checked_mul(u64::from(info.height))
@@ -305,15 +315,10 @@ fn decode_png(bytes: &[u8]) -> Result<(png::OutputInfo, Vec<u8>), ImageError> {
     {
         return Err(ImageError::TooLarge);
     }
-    let output_size = reader.output_buffer_size();
-    if output_size > MAX_RGBA_BYTES {
+    if reader.output_buffer_size() > MAX_RGBA_BYTES {
         return Err(ImageError::TooLarge);
     }
-    let mut decoded = vec![0; output_size];
-    let frame = reader
-        .next_frame(&mut decoded)
-        .map_err(|_| ImageError::Corrupt)?;
-    Ok((frame, decoded))
+    Ok(reader)
 }
 
 fn canonical_hash_file_name(name: &str) -> bool {
@@ -398,6 +403,26 @@ mod tests {
         let broken = service
             .store_png_bytes(b"\x89PNG\r\n\x1a\ntruncated")
             .unwrap();
+        assert!(matches!(
+            service.read(&broken.reference),
+            Err(ImageError::Corrupt)
+        ));
+        assert!(matches!(
+            service.decode_rgba(&broken.reference),
+            Err(ImageError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn preview_and_full_decode_reject_truncated_pixels_with_a_matching_hash() {
+        let (_temp, service) = service();
+        let stored = service.store_rgba(16, 16, &[127; 16 * 16 * 4]).unwrap();
+        let bytes = service.read(&stored.reference).unwrap();
+        let idat = bytes.windows(4).position(|tag| tag == b"IDAT").unwrap();
+        let size = u32::from_be_bytes(bytes[idat - 4..idat].try_into().unwrap()) as usize;
+        let truncated = &bytes[..idat + 4 + size / 2];
+        assert!(png_reader(truncated).is_ok());
+        let broken = service.store_png_bytes(truncated).unwrap();
         assert!(matches!(
             service.read(&broken.reference),
             Err(ImageError::Corrupt)

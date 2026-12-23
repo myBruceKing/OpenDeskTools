@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ClipboardHistoryItem } from "../../src/app/clipboardContract";
 import {
   createClipboardLoadingState,
@@ -11,6 +11,7 @@ import {
   type ClipboardControllerState
 } from "../../src/app/clipboardModel";
 import { ClipboardPage } from "../../src/pages/clipboard/ClipboardPage";
+import * as historyItem from "../../src/components/patterns/ClipboardHistoryItem";
 
 const hintTooltipCss = readFileSync(
   "src/components/primitives/HintTooltip.module.css",
@@ -221,6 +222,36 @@ describe("ClipboardPage", () => {
       );
     });
   }
+
+  it("renders only the affected rows on navigation and picks up item and pending changes", async () => {
+    const state = readyState();
+    const items = Array.from({ length: 100 }, (_, index) => ({
+      ...state.viewModel.items[0], id: String(index + 1), title: `Title ${index + 1}`, preview: `Text ${index + 1}`
+    }));
+    const viewModel = { ...state.viewModel, items, totalCount: items.length };
+    const rowContent = vi.spyOn(historyItem, "ClipboardHistoryRowContent");
+    onTestFinished(() => rowContent.mockRestore());
+    await render({ ...state, viewModel });
+    expect(rowContent).toHaveBeenCalledTimes(100);
+    rowContent.mockClear();
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    for (let index = 0; index < 20; index++) {
+      await act(async () => list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    }
+    expect(rowContent).toHaveBeenCalledTimes(40);
+    const selected = list.querySelector<HTMLElement>('[aria-selected="true"]')!;
+    expect(selected.textContent).toContain("Title 21");
+    expect(host.querySelector("[data-clipboard-history-preview-content]")?.textContent).toContain("Text 21");
+
+    const updatedItems = items.map((item) => item.id === "21" ? { ...item, title: "Renamed", favorite: true } : item);
+    const updatedModel = { ...viewModel, items: updatedItems };
+    await render({ ...state, viewModel: updatedModel, pendingItemIds: ["21"] });
+    const favorite = selected.querySelector<HTMLButtonElement>('button[aria-label="取消收藏 Renamed"]')!;
+    expect(favorite.disabled).toBe(true);
+    await render({ ...state, viewModel: updatedModel });
+    await act(async () => favorite.click());
+    expect(onSetFavorite).toHaveBeenLastCalledWith("21", false);
+  });
 
   it("shows honest loading and unavailable states with mutations disabled", async () => {
     await render(createClipboardLoadingState());

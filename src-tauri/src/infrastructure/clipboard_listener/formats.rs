@@ -202,45 +202,65 @@ pub(super) fn parse_dib(bytes: Vec<u8>) -> Result<ClipboardImage, ()> {
         return Err(());
     }
     let mut rgba = vec![0_u8; rgba_len];
-    let source = &bytes[pixel_offset..end];
     let bytes_per_pixel = usize::from(bit_count / 8);
-    for output_y in 0..height as usize {
+    let row_bytes = (width as usize).checked_mul(bytes_per_pixel).ok_or(())?;
+    let rgba_stride = (width as usize).checked_mul(4).ok_or(())?;
+    for (output_y, output) in rgba.chunks_exact_mut(rgba_stride).enumerate() {
         let source_y = if height_i > 0 {
             height as usize - 1 - output_y
         } else {
             output_y
         };
-        let row = source_y.checked_mul(stride).ok_or(())?;
-        for x in 0..width as usize {
-            let source_offset = row
-                .checked_add(x.checked_mul(bytes_per_pixel).ok_or(())?)
-                .ok_or(())?;
-            let target_offset = output_y
-                .checked_mul(width as usize)
-                .and_then(|v| v.checked_add(x))
-                .and_then(|v| v.checked_mul(4))
-                .ok_or(())?;
-            if let Some((red, green, blue, alpha)) = masks {
-                let raw = if bit_count == 32 {
-                    read_u32(source, source_offset)?
-                } else {
-                    u32::from(source[source_offset])
-                        | (u32::from(source[source_offset + 1]) << 8)
-                        | (u32::from(source[source_offset + 2]) << 16)
-                };
-                rgba[target_offset] = mask_component(raw, red)?;
-                rgba[target_offset + 1] = mask_component(raw, green)?;
-                rgba[target_offset + 2] = mask_component(raw, blue)?;
-                rgba[target_offset + 3] = if alpha == 0 {
-                    255
-                } else {
-                    mask_component(raw, alpha)?
-                };
-            } else {
-                rgba[target_offset] = source[source_offset + 2];
-                rgba[target_offset + 1] = source[source_offset + 1];
-                rgba[target_offset + 2] = source[source_offset];
-                rgba[target_offset + 3] = 255;
+        let start = source_y.checked_mul(stride).ok_or(())?;
+        let row = bytes[pixel_offset..end]
+            .get(start..start.checked_add(row_bytes).ok_or(())?)
+            .ok_or(())?;
+        match (bit_count, masks) {
+            (32, Some((0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000))) => {
+                crate::infrastructure::image::copy_swapping_red_blue(row, output);
+            }
+            (32, None | Some((0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0))) => {
+                for (&[b, g, r, _], dst) in row
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks_mut::<4>().0)
+                {
+                    *dst = [r, g, b, 255];
+                }
+            }
+            (_, None) => {
+                for (&[b, g, r], dst) in row
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks_mut::<4>().0)
+                {
+                    *dst = [r, g, b, 255];
+                }
+            }
+            (_, Some((red, green, blue, alpha))) => {
+                for (pixel, dst) in row
+                    .chunks_exact(bytes_per_pixel)
+                    .zip(output.as_chunks_mut::<4>().0)
+                {
+                    let raw = u32::from_le_bytes([
+                        pixel[0],
+                        pixel[1],
+                        pixel[2],
+                        pixel.get(3).copied().unwrap_or(0),
+                    ]);
+                    *dst = [
+                        mask_component(raw, red)?,
+                        mask_component(raw, green)?,
+                        mask_component(raw, blue)?,
+                        if alpha == 0 {
+                            255
+                        } else {
+                            mask_component(raw, alpha)?
+                        },
+                    ];
+                }
             }
         }
     }
@@ -408,6 +428,36 @@ mod tests {
         masked[52..56].copy_from_slice(&0xff00_0000_u32.to_le_bytes());
         masked.extend_from_slice(&0x8040_2010_u32.to_le_bytes());
         assert_eq!(parse_dib(masked).unwrap().rgba, vec![16, 32, 64, 128]);
+    }
+
+    #[test]
+    fn standard_32_bit_dib_uses_alpha_only_when_its_mask_is_present() {
+        for (compression, alpha) in [
+            (BI_RGB, 0),
+            (BI_BITFIELDS, 0),
+            (BI_BITFIELDS, 0xff00_0000u32),
+        ] {
+            for height in [-2, 2] {
+                let mut dib = dib_header(1, height, 32, compression, 56);
+                for (field, value) in dib[40..56].chunks_exact_mut(4).zip([
+                    0x00ff_0000,
+                    0x0000_ff00,
+                    0x0000_00ff,
+                    alpha,
+                ]) {
+                    field.copy_from_slice(&value.to_le_bytes());
+                }
+                dib.extend_from_slice(&[16, 32, 48, 0, 64, 80, 96, 128]);
+                let first = [48, 32, 16, if alpha == 0 { 255 } else { 0 }];
+                let second = [96, 80, 64, if alpha == 0 { 255 } else { 128 }];
+                let expected = if height < 0 {
+                    [first, second]
+                } else {
+                    [second, first]
+                };
+                assert_eq!(parse_dib(dib).unwrap().rgba, expected.concat());
+            }
+        }
     }
 
     #[test]
