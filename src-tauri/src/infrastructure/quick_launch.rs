@@ -166,6 +166,11 @@ impl QuickLaunchService {
         self.snapshot_from_state(state)
     }
 
+    pub fn tool_menu_snapshot(&self) -> Result<QuickLaunchSnapshot, QuickLaunchError> {
+        let state = self.lock_state()?.clone();
+        Ok(self.snapshot_with_pins(state))
+    }
+
     fn snapshot_from_state(
         &self,
         state: SavedQuickLaunchState,
@@ -181,22 +186,25 @@ impl QuickLaunchService {
             .map(|app| normalized_path(&app.path))
             .collect::<HashSet<_>>();
 
-        let pinned_apps = state
-            .pinned_apps
-            .into_iter()
-            .map(|app| self.to_view_model(app))
-            .collect();
-        let discovered_apps = discovered
+        let mut snapshot = self.snapshot_with_pins(state);
+        snapshot.discovered_apps = discovered
             .into_iter()
             .filter(|app| !pinned_paths.contains(&normalized_path(&app.path)))
             .map(|app| self.to_view_model(app))
             .collect();
+        Ok(snapshot)
+    }
 
-        Ok(QuickLaunchSnapshot {
-            pinned_apps,
-            discovered_apps,
+    fn snapshot_with_pins(&self, state: SavedQuickLaunchState) -> QuickLaunchSnapshot {
+        QuickLaunchSnapshot {
+            pinned_apps: state
+                .pinned_apps
+                .into_iter()
+                .map(|app| self.to_view_model(app))
+                .collect(),
+            discovered_apps: Vec::new(),
             tool_menu: state.tool_menu,
-        })
+        }
     }
 
     pub fn tool_menu_preferences(&self) -> Result<ToolMenuPreferences, QuickLaunchError> {
@@ -1115,6 +1123,45 @@ mod tests {
         eprintln!(
             "ICON_MEASURE median={}us p90={}us requests=31 discovered={}",
             timings[15], timings[27], MAX_DISCOVERED_APPS
+        );
+    }
+
+    #[test]
+    fn tool_menu_keeps_current_pins_and_preferences_without_discovered_apps() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let service = QuickLaunchService::initialize(storage).unwrap();
+        let [first, second] = ["First.exe", "Second.exe"].map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, []).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        service.pin(first.clone(), None).unwrap();
+        service.pin(second.clone(), None).unwrap();
+        service.reorder(&second, &first).unwrap();
+        service.set_visible(&first, false).unwrap();
+        let preferences = ToolMenuPreferences {
+            layout: ToolMenuLayout::Dock,
+            keep_open_on_key_release: true,
+        };
+        service.update_tool_menu_preferences(preferences).unwrap();
+        let mut discovered = service.lock_state().unwrap().pinned_apps[0].clone();
+        discovered.path = "Unpinned.exe".into();
+        service.discovered.lock().unwrap().push(discovered);
+        std::fs::remove_file(&second).unwrap();
+
+        let full = service.snapshot().unwrap();
+        let menu = service.tool_menu_snapshot().unwrap();
+        assert_eq!(full.discovered_apps.len(), 1);
+        assert!(menu.discovered_apps.is_empty());
+        assert_eq!(menu.tool_menu, preferences);
+        assert_eq!(menu.pinned_apps[0].path, second);
+        assert!(!menu.pinned_apps[0].available);
+        assert_eq!(menu.pinned_apps[1].path, first);
+        assert!(!menu.pinned_apps[1].visible);
+        assert_eq!(
+            serde_json::to_value(menu.pinned_apps).unwrap(),
+            serde_json::to_value(full.pinned_apps).unwrap()
         );
     }
 

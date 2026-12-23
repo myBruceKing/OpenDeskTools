@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { ToolMenuPreview, type ToolMenuPreviewItem } from "../components/patterns/ToolMenuPreview";
 import { quickLaunchClient, type QuickLaunchSnapshotPayload, type ToolMenuLayout } from "./quickLaunchClient";
-import { toToolMenuPreviewItems, useQuickLaunchViewModel } from "./quickLaunchModel";
+import { useQuickLaunchViewModel } from "./quickLaunchModel";
 import { useWindowSurfaceRuntime } from "./useWindowSurfaceRuntime";
 import styles from "./ToolMenuSurfaceRoot.module.css";
 
@@ -72,7 +72,7 @@ export function ToolMenuSurfaceRoot() {
       setMessage(error instanceof Error && error.message ? error.message : "无法启动该程序。");
     }
   }, [quickLaunch.visiblePinnedApps]);
-  const items = toToolMenuPreviewItems(quickLaunch.visiblePinnedApps);
+  const items = quickLaunch.previewItems;
   return (
     <main className={styles.windowRoot} aria-label="快速启动工具盘">
       {quickLaunch.loading && items.length === 0 ? (

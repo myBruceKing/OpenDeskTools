@@ -328,17 +328,7 @@ impl ClipboardService {
         if text.len() > MAX_TEXT_BYTES {
             return Err(ClipboardError::TextTooLarge);
         }
-        validate_optional_chars(
-            metadata.source_application.as_deref(),
-            MAX_SOURCE_APPLICATION_CHARS,
-            ClipboardError::SourceApplicationTooLong,
-        )?;
-        validate_optional_chars(
-            metadata.source_process.as_deref(),
-            MAX_SOURCE_PROCESS_CHARS,
-            ClipboardError::SourceProcessTooLong,
-        )?;
-        validate_safe_integer(metadata.captured_at_ms)?;
+        validate_metadata(&metadata)?;
         let byte_size = u64::try_from(text.len()).map_err(|_| ClipboardError::NumericRange)?;
         validate_safe_integer(byte_size)?;
         let captured_at_ms =
@@ -521,10 +511,7 @@ impl ClipboardService {
         })
     }
 
-    pub fn history(
-        &self,
-        query: ClipboardHistoryQuery,
-    ) -> Result<ClipboardHistoryPage, ClipboardError> {
+    fn reconcile_history_if_due(&self) -> Result<(), ClipboardError> {
         // A long-running tray process may not restart for weeks. Reconcile on
         // the user-visible history read as well as startup, so an elapsed
         // retention period is not merely a preference that waits for restart.
@@ -537,6 +524,14 @@ impl ClipboardService {
         {
             self.apply_settings_retention_and_capacity()?;
         }
+        Ok(())
+    }
+
+    pub fn history(
+        &self,
+        query: ClipboardHistoryQuery,
+    ) -> Result<ClipboardHistoryPage, ClipboardError> {
+        self.reconcile_history_if_due()?;
         if !(1..=CLIPBOARD_HISTORY_CAPACITY).contains(&query.limit) {
             return Err(ClipboardError::InvalidLimit);
         }
@@ -547,53 +542,58 @@ impl ClipboardService {
         {
             return Err(ClipboardError::SearchTooLong);
         }
-        let search = query.search.filter(|value| !value.is_empty());
-        let favorite_filter = i64::from(query.favorites_only);
+        // Release the database lock before parsing a full page of file lists.
+        let search = query.search.as_deref().filter(|value| !value.is_empty());
         let raw_items = self.storage.read(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT
-                    id,
-                    content_type,
-                    text_content,
-                    file_path,
-                    source_application,
-                    source_process,
-                    captured_at_ms,
-                    byte_size,
-                    is_favorite,
-                    content_revision,
-                    source_icon_path,
-                    file_paths_json
-                 FROM clipboard_history
-                 WHERE (?1 = 0 OR is_favorite = 1)
-                   AND (
-                     ?2 IS NULL
-                     OR instr(
-                        lower(
-                          coalesce(text_content, '') || ' ' ||
-                          coalesce(source_application, '') || ' ' ||
-                          coalesce(source_process, '')
-                        ),
-                        lower(?2)
-                     ) > 0
-                   )
-                 ORDER BY captured_at_ms DESC, id DESC",
-            )?;
-            let items = statement
-                .query_map(params![favorite_filter, search.as_deref()], raw_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(items)
+            let mut statement = connection.prepare_cached(Self::HISTORY_SQL)?;
+            let rows = statement.query_map(params![query.favorites_only, search], raw_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })?;
-
-        let mut items = Vec::with_capacity(raw_items.len());
-        let mut skipped = 0_u64;
+        let mut items = Vec::with_capacity(raw_items.len().min(query.limit as usize));
+        let mut total_count = 0;
+        let mut skipped = 0;
         for raw in raw_items {
-            match ClipboardHistoryItem::try_from(raw) {
-                Ok(item) => items.push(item),
-                Err(ClipboardError::CorruptRecord) => skipped = skipped.saturating_add(1),
-                Err(error) => return Err(error),
+            if let Some(item) = raw.into_history_item(&mut skipped)? {
+                total_count += 1;
+                if items.len() < query.limit as usize {
+                    items.push(item);
+                }
             }
         }
+        self.report_skipped_rows(skipped);
+        validate_safe_integer(total_count)?;
+        Ok(ClipboardHistoryPage { items, total_count })
+    }
+
+    const HISTORY_SQL: &'static str = "SELECT
+            id,
+            content_type,
+            text_content,
+            file_path,
+            source_application,
+            source_process,
+            captured_at_ms,
+            byte_size,
+            is_favorite,
+            content_revision,
+            source_icon_path,
+            file_paths_json
+         FROM clipboard_history
+         WHERE (?1 = 0 OR is_favorite = 1)
+           AND (
+             ?2 IS NULL
+             OR instr(
+                lower(
+                  coalesce(text_content, '') || ' ' ||
+                  coalesce(source_application, '') || ' ' ||
+                  coalesce(source_process, '')
+                ),
+                lower(?2)
+             ) > 0
+           )
+         ORDER BY captured_at_ms DESC, id DESC";
+
+    fn report_skipped_rows(&self, skipped: u64) {
         if skipped > 0 {
             let cumulative = self
                 .corrupt_history_row_observations
@@ -603,10 +603,6 @@ impl ClipboardService {
                 "clipboard history isolated {skipped} corrupt record(s); cumulative observations: {cumulative}"
             );
         }
-        let total_count = u64::try_from(items.len()).map_err(|_| ClipboardError::CorruptRecord)?;
-        validate_safe_integer(total_count)?;
-        items.truncate(query.limit as usize);
-        Ok(ClipboardHistoryPage { items, total_count })
     }
 
     /// Records that an existing history item was deliberately reused.  The
@@ -930,6 +926,13 @@ impl ClipboardService {
         validate_id(id)?;
         let _lifecycle = self.lock_image_lifecycle()?;
         let item = self.item_by_id(id)?.ok_or(ClipboardError::NotFound)?;
+        self.content_from_item(item)
+    }
+
+    fn content_from_item(
+        &self,
+        item: ClipboardHistoryItem,
+    ) -> Result<ClipboardWriteContent, ClipboardError> {
         match item.kind {
             ClipboardContentKind::Text => Ok(ClipboardWriteContent::Text(
                 item.text_content.ok_or(ClipboardError::CorruptRecord)?,
@@ -960,41 +963,50 @@ impl ClipboardService {
     /// uses this instead of re-reading Windows' current clipboard so its input
     /// stays consistent with the toolbox history the user can see and manage.
     pub fn latest_content_for_write(&self) -> Result<ClipboardWriteContent, ClipboardError> {
-        let page = self.history(ClipboardHistoryQuery {
-            favorites_only: false,
-            search: None,
-            limit: 1,
-        })?;
-        let item = page
-            .items
-            .into_iter()
-            .next()
-            .ok_or(ClipboardError::NoLatestItem)?;
-        self.content_for_write(item.id)
+        self.latest_matching_content(|_| true)
     }
 
-    /// Returns the newest text or image record that can be rendered as a pin.
-    /// File records are deliberately skipped because they have no stable
-    /// first-version screen representation.
     pub fn latest_pinnable_content_for_write(
         &self,
     ) -> Result<ClipboardWriteContent, ClipboardError> {
-        let page = self.history(ClipboardHistoryQuery {
-            favorites_only: false,
-            search: None,
-            limit: CLIPBOARD_HISTORY_CAPACITY,
+        self.latest_matching_content(|kind| {
+            matches!(
+                kind,
+                ClipboardContentKind::Text | ClipboardContentKind::Image
+            )
+        })
+    }
+
+    fn latest_matching_content(
+        &self,
+        accepts: impl Fn(ClipboardContentKind) -> bool,
+    ) -> Result<ClipboardWriteContent, ClipboardError> {
+        self.reconcile_history_if_due()?;
+        let _lifecycle = self.lock_image_lifecycle()?;
+        let mut skipped = 0;
+        let selected = self.storage.read(|connection| {
+            let mut statement = connection.prepare_cached(Self::HISTORY_SQL)?;
+            let rows = statement.query_map(params![false, rusqlite::types::Null], raw_row)?;
+            // Pins skip files but stay within the panel's first page of valid rows.
+            let mut remaining = CLIPBOARD_HISTORY_CAPACITY;
+            for row in rows {
+                let item = match row?.into_history_item(&mut skipped) {
+                    Ok(Some(item)) => item,
+                    Ok(None) => continue,
+                    Err(error) => return Ok(Err(error)),
+                };
+                if accepts(item.kind) {
+                    return Ok(Ok(item));
+                }
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            Ok(Err(ClipboardError::NoLatestItem))
         })?;
-        let item = page
-            .items
-            .into_iter()
-            .find(|item| {
-                matches!(
-                    item.kind,
-                    ClipboardContentKind::Text | ClipboardContentKind::Image
-                )
-            })
-            .ok_or(ClipboardError::NoLatestItem)?;
-        self.content_for_write(item.id)
+        self.report_skipped_rows(skipped);
+        self.content_from_item(selected?)
     }
 
     fn reconcile_images(&self) -> Result<(), ClipboardError> {
@@ -1183,6 +1195,22 @@ fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawClipboardHistoryItem> {
     })
 }
 
+impl RawClipboardHistoryItem {
+    fn into_history_item(
+        self,
+        skipped: &mut u64,
+    ) -> Result<Option<ClipboardHistoryItem>, ClipboardError> {
+        match ClipboardHistoryItem::try_from(self) {
+            Ok(item) => Ok(Some(item)),
+            Err(ClipboardError::CorruptRecord) => {
+                *skipped += 1;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl TryFrom<RawClipboardHistoryItem> for ClipboardHistoryItem {
     type Error = ClipboardError;
 
@@ -1272,10 +1300,14 @@ fn validate_file_paths(
             return Err(file_error());
         }
         let path = path_from_utf16(units).ok_or_else(&file_error)?;
-        if !path.is_absolute() || !path.is_file() {
+        if !path.is_absolute() {
             return Err(file_error());
         }
-        let size = path.metadata().map_err(|_| file_error())?.len();
+        let metadata = path.metadata().map_err(|_| file_error())?;
+        if !metadata.is_file() {
+            return Err(file_error());
+        }
+        let size = metadata.len();
         byte_size = byte_size.checked_add(size).ok_or_else(&file_error)?;
         validate_safe_integer(byte_size).map_err(|_| file_error())?;
     }
@@ -1915,6 +1947,18 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, valid.id);
         assert_eq!(service.corrupt_history_row_observations(), 1);
+        assert_eq!(
+            service.latest_content_for_write().unwrap(),
+            ClipboardWriteContent::Text("still visible".into())
+        );
+        assert_eq!(service.corrupt_history_row_observations(), 2);
+        service.record_text("newest".into(), metadata(30)).unwrap();
+        assert_eq!(
+            service.latest_pinnable_content_for_write().unwrap(),
+            ClipboardWriteContent::Text("newest".into())
+        );
+        // An older broken record is never visited once a valid item is found.
+        assert_eq!(service.corrupt_history_row_observations(), 2);
 
         storage
             .transaction(|transaction| {
@@ -1928,7 +1972,7 @@ mod tests {
             service.history(all(100)),
             Err(ClipboardError::Storage(StorageError::Sql(_)))
         ));
-        assert_eq!(service.corrupt_history_row_observations(), 1);
+        assert_eq!(service.corrupt_history_row_observations(), 2);
     }
 
     #[test]
@@ -2017,9 +2061,49 @@ mod tests {
             .record_files(vec![path_to_utf16(&file)], metadata(30))
             .unwrap();
 
+        assert!(matches!(
+            service.latest_content_for_write().unwrap(),
+            ClipboardWriteContent::Files { .. }
+        ));
         assert_eq!(
             service.latest_pinnable_content_for_write().unwrap(),
             ClipboardWriteContent::Text("newer text".to_owned())
+        );
+    }
+
+    #[test]
+    fn pin_skips_corrupt_rows_but_never_reaches_past_the_first_page() {
+        let (_temp, storage, service) = service();
+        service.record_text("older".into(), metadata(1)).unwrap();
+        storage
+            .transaction(|tx| {
+                for n in 1..=CLIPBOARD_HISTORY_CAPACITY {
+                    tx.execute(
+                        "INSERT INTO clipboard_history
+                     (content_type,content_hash,captured_at_ms,byte_size,file_paths_json)
+                     VALUES ('files',?1,?2,0,'[[97]]')",
+                        params![format!("{n:064x}"), n + 1],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            service.latest_pinnable_content_for_write(),
+            Err(ClipboardError::NoLatestItem)
+        ));
+        storage
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE clipboard_history SET file_paths_json = 'bad' WHERE captured_at_ms = 2",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            service.latest_pinnable_content_for_write().unwrap(),
+            ClipboardWriteContent::Text("older".into())
         );
     }
 

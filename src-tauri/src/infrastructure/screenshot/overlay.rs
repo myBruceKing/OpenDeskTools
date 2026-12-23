@@ -2017,29 +2017,29 @@ mod windows_impl {
         let start_y = usize::try_from(rect.top - monitor.top).ok()?;
         let width = usize::try_from(rect.width()?).ok()?;
         let height = usize::try_from(rect.height()?).ok()?;
+        let first_byte = start_x.checked_mul(4)?;
+        let row_bytes = width.checked_mul(4)?;
         let mut totals = [0u64; 3];
-        let mut count = 0u64;
         for row in 0..height {
             let row_offset = start_y
                 .checked_add(row)?
                 .checked_mul(frame.stride)?
-                .checked_add(start_x.checked_mul(4)?)?;
-            for column in 0..width {
-                let offset = row_offset.checked_add(column.checked_mul(4)?)?;
-                let pixel = frame.bgra.get(offset..offset + 4)?;
+                .checked_add(first_byte)?;
+            let bytes = frame
+                .bgra
+                .get(row_offset..row_offset.checked_add(row_bytes)?)?;
+            for pixel in bytes.as_chunks::<4>().0 {
                 totals[0] += u64::from(pixel[2]);
                 totals[1] += u64::from(pixel[1]);
                 totals[2] += u64::from(pixel[0]);
-                count += 1;
             }
         }
-        (count > 0).then(|| {
-            rgb_to_colorref([
-                (totals[0] / count) as u8,
-                (totals[1] / count) as u8,
-                (totals[2] / count) as u8,
-            ])
-        })
+        let count = width as u64 * height as u64;
+        Some(rgb_to_colorref([
+            (totals[0] / count) as u8,
+            (totals[1] / count) as u8,
+            (totals[2] / count) as u8,
+        ]))
     }
 
     fn draw_border(device_context: HDC, rect: &RECT) {
@@ -3119,6 +3119,43 @@ mod windows_impl {
                 dimmed_bgra(&[255, 128, 64, 255, 0, 10, 200, 128], 116),
                 vec![139, 70, 35, 255, 0, 5, 109, 128]
             );
+        }
+
+        #[test]
+        fn mosaic_average_clips_to_the_monitor_and_skips_row_padding_and_alpha() {
+            use crate::infrastructure::screenshot::model::{DisplayRotation, MonitorDescriptor};
+
+            let bounds = PhysicalRect::new(-3, -1, 0, 1).unwrap();
+            let mut frame = MonitorFrame {
+                monitor: MonitorDescriptor {
+                    id: "left".into(),
+                    physical_bounds: bounds,
+                    work_bounds: bounds,
+                    dpi_x: 96,
+                    dpi_y: 96,
+                    rotation: DisplayRotation::Identity,
+                    is_primary: false,
+                },
+                width: 3,
+                height: 2,
+                stride: 16,
+                bgra: vec![
+                    0, 0, 0, 255, 1, 20, 30, 0, 2, 40, 50, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+                    3, 60, 70, 128, 4, 80, 90, 17, 255, 255, 255, 255,
+                ],
+            };
+            frame.validate().unwrap();
+            let clipped = PhysicalRect::new(-2, -2, 2, 3).unwrap();
+            assert_eq!(
+                average_frame_color(&frame, clipped),
+                Some(rgb_to_colorref([60, 50, 2]))
+            );
+            assert_eq!(
+                average_frame_color(&frame, PhysicalRect::new(0, 0, 1, 1).unwrap()),
+                None
+            );
+            frame.bgra.truncate(27);
+            assert_eq!(average_frame_color(&frame, clipped), None);
         }
 
         #[test]

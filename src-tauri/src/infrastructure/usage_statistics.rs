@@ -71,64 +71,30 @@ impl UsageStatisticsService {
     }
 
     pub fn snapshot(&self) -> Result<UsageStatisticsSnapshot, UsageStatisticsError> {
-        let today = self.storage.read(|connection| {
-            Ok(
-                connection.query_row("SELECT date('now', 'localtime')", [], |row| {
-                    row.get::<_, String>(0)
-                })?,
-            )
-        })?;
-        self.snapshot_for_day(&today)
+        self.snapshot_for_day(None)
     }
 
     fn snapshot_for_day(
         &self,
-        today: &str,
+        today: Option<&str>,
     ) -> Result<UsageStatisticsSnapshot, UsageStatisticsError> {
         let (today_triggers, week_triggers, month_triggers, saved_seconds_this_month) =
             self.storage.read(|connection| {
                 Ok(connection.query_row(
-                    "WITH bounds AS (
-                        SELECT
-                            date(?1) AS today,
-                            date(
-                                ?1,
-                                printf(
-                                    '-%d days',
-                                    (CAST(strftime('%w', ?1) AS INTEGER) + 6) % 7
-                                )
-                            ) AS week_start,
-                            strftime('%Y-%m', ?1) AS month_key
+                    "WITH local_day AS (
+                        SELECT coalesce(?1, date('now', 'localtime')) AS today
+                    ), bounds AS (
+                        SELECT today,
+                               date(today, '-6 days', 'weekday 1') AS week_start,
+                               date(today, 'start of month') AS month_start
+                        FROM local_day
                     )
-                    SELECT
-                        COALESCE(SUM(
-                            CASE WHEN day = bounds.today THEN trigger_count ELSE 0 END
-                        ), 0),
-                        COALESCE(SUM(
-                            CASE
-                                WHEN day BETWEEN bounds.week_start AND bounds.today
-                                THEN trigger_count
-                                ELSE 0
-                            END
-                        ), 0),
-                        COALESCE(SUM(
-                            CASE
-                                WHEN strftime('%Y-%m', day) = bounds.month_key
-                                     AND day <= bounds.today
-                                THEN trigger_count
-                                ELSE 0
-                            END
-                        ), 0),
-                        COALESCE(SUM(
-                            CASE
-                                WHEN strftime('%Y-%m', day) = bounds.month_key
-                                     AND day <= bounds.today
-                                THEN saved_seconds
-                                ELSE 0
-                            END
-                        ), 0)
-                    FROM usage_statistics_daily
-                    CROSS JOIN bounds",
+                    SELECT coalesce(sum(trigger_count) FILTER (WHERE day = today), 0),
+                           coalesce(sum(trigger_count) FILTER (WHERE day >= week_start), 0),
+                           coalesce(sum(trigger_count) FILTER (WHERE day >= month_start), 0),
+                           coalesce(sum(saved_seconds) FILTER (WHERE day >= month_start), 0)
+                    FROM bounds CROSS JOIN usage_statistics_daily
+                    WHERE day BETWEEN min(week_start, month_start) AND today",
                     [today],
                     |row| {
                         Ok((
@@ -212,10 +178,32 @@ mod tests {
             })
             .unwrap();
 
-        let snapshot = service.snapshot_for_day("2026-07-23").unwrap();
+        let snapshot = service.snapshot_for_day(Some("2026-07-23")).unwrap();
         assert_eq!(snapshot.today_triggers, 7);
         assert_eq!(snapshot.week_triggers, 15);
         assert_eq!(snapshot.month_triggers, 17);
         assert_eq!(snapshot.saved_seconds_this_month, 170);
+    }
+
+    #[test]
+    fn monday_resets_the_week_even_when_the_previous_week_crossed_new_year() {
+        let (_temp, storage, service) = service();
+        let snapshot = |day| service.snapshot_for_day(Some(day)).unwrap();
+        assert_eq!(snapshot("2026-01-01").today_triggers, 0);
+        storage
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO usage_statistics_daily VALUES
+                 ('2025-12-28', 32, 320), ('2025-12-29', 16, 160),
+                 ('2026-01-01', 8, 80), ('2026-01-04', 4, 40), ('2026-01-05', 2, 20);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let sunday = snapshot("2026-01-04");
+        assert_eq!(sunday.week_triggers, 28);
+        assert_eq!(sunday.month_triggers, 12);
+        assert_eq!(sunday.saved_seconds_this_month, 120);
+        assert_eq!(snapshot("2026-01-05").week_triggers, 2);
     }
 }

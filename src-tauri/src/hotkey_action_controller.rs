@@ -320,9 +320,12 @@ fn show_tool_menu_surface<R: Runtime>(
     app: &AppHandle<R>,
     runtime: &ApplicationRuntime,
 ) -> Result<(), tool_menu_surface_window::ToolMenuSurfaceError> {
-    let snapshot = runtime.quick_launch().snapshot().map_err(|error| {
-        tool_menu_surface_window::ToolMenuSurfaceError::QuickLaunch(error.to_string())
-    })?;
+    let snapshot = runtime
+        .quick_launch()
+        .tool_menu_snapshot()
+        .map_err(|error| {
+            tool_menu_surface_window::ToolMenuSurfaceError::QuickLaunch(error.to_string())
+        })?;
     tool_menu_surface_window::show(app, &snapshot)
 }
 

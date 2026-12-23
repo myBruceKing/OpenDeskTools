@@ -109,7 +109,7 @@ impl ImageService {
         let destination = self.root.join(&file_name);
         let reference = format!("{IMAGE_DIRECTORY}/{file_name}");
         if destination.exists() {
-            match self.validate_managed_file(&destination, &hash) {
+            match self.read(&reference) {
                 Ok(_) => {}
                 Err(_) => fs::remove_file(&destination)?,
             }
@@ -139,7 +139,7 @@ impl ImageService {
             match fs::rename(&temporary, &destination) {
                 Ok(()) => Ok(true),
                 Err(_error) if destination.exists() => {
-                    self.validate_managed_file(&destination, &hash)?;
+                    self.read(&reference)?;
                     let _ = fs::remove_file(&temporary);
                     Ok(false)
                 }
@@ -159,38 +159,21 @@ impl ImageService {
     }
 
     pub fn read(&self, reference: &str) -> Result<Vec<u8>, ImageError> {
-        let path = self.path_for_reference(reference)?;
-        let expected_hash = reference
-            .rsplit('/')
-            .next()
-            .and_then(|name| name.strip_suffix(".png"))
-            .ok_or(ImageError::InvalidReference)?;
-        self.validate_managed_file(&path, expected_hash)
+        let bytes = self.read_verified_bytes(reference)?;
+        decode_png(&bytes)?;
+        Ok(bytes)
     }
 
     pub fn decode_rgba(&self, reference: &str) -> Result<DecodedImage, ImageError> {
-        let bytes = self.read(reference)?;
-        let decoder = png::Decoder::new(Cursor::new(bytes));
-        let mut reader = decoder.read_info().map_err(|_| ImageError::Corrupt)?;
-        let info = reader.info();
-        if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        let bytes = self.read_verified_bytes(reference)?;
+        let (frame, rgba) = decode_png(&bytes)?;
+        if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
             return Err(ImageError::Corrupt);
         }
-        let width = info.width;
-        let height = info.height;
-        let output_size = reader.output_buffer_size();
-        if output_size > MAX_RGBA_BYTES {
-            return Err(ImageError::TooLarge);
-        }
-        let mut rgba = vec![0; output_size];
-        let frame = reader
-            .next_frame(&mut rgba)
-            .map_err(|_| ImageError::Corrupt)?;
-        rgba.truncate(frame.buffer_size());
-        validate_rgba(width, height, &rgba)?;
+        validate_rgba(frame.width, frame.height, &rgba)?;
         Ok(DecodedImage {
-            width,
-            height,
+            width: frame.width,
+            height: frame.height,
             rgba,
         })
     }
@@ -253,12 +236,14 @@ impl ImageService {
         Ok(self.root.join(name))
     }
 
-    fn validate_managed_file(
-        &self,
-        path: &PathBuf,
-        expected_hash: &str,
-    ) -> Result<Vec<u8>, ImageError> {
-        let metadata = fs::symlink_metadata(path).map_err(|error| {
+    fn read_verified_bytes(&self, reference: &str) -> Result<Vec<u8>, ImageError> {
+        let path = self.path_for_reference(reference)?;
+        let expected_hash = reference
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.strip_suffix(".png"))
+            .ok_or(ImageError::InvalidReference)?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 ImageError::Missing
             } else {
@@ -287,7 +272,6 @@ impl ImageService {
         if format!("{:x}", Sha256::digest(&bytes)) != expected_hash {
             return Err(ImageError::Corrupt);
         }
-        validate_png_structure(&bytes)?;
         Ok(bytes)
     }
 }
@@ -303,7 +287,7 @@ fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
-fn validate_png_structure(bytes: &[u8]) -> Result<(), ImageError> {
+fn decode_png(bytes: &[u8]) -> Result<(png::OutputInfo, Vec<u8>), ImageError> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(ImageError::Corrupt);
     }
@@ -326,10 +310,10 @@ fn validate_png_structure(bytes: &[u8]) -> Result<(), ImageError> {
         return Err(ImageError::TooLarge);
     }
     let mut decoded = vec![0; output_size];
-    reader
+    let frame = reader
         .next_frame(&mut decoded)
         .map_err(|_| ImageError::Corrupt)?;
-    Ok(())
+    Ok((frame, decoded))
 }
 
 fn canonical_hash_file_name(name: &str) -> bool {
@@ -393,6 +377,35 @@ mod tests {
         let repaired = service.store_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
         assert!(repaired.newly_created);
         assert!(service.read(&repaired.reference).is_ok());
+    }
+
+    #[test]
+    fn decode_preserves_alpha_and_checks_both_hash_and_png_data() {
+        let (_temp, service) = service();
+        let pixels = [0, 1, 2, 0, 3, 4, 5, 128];
+        let stored = service.store_rgba(2, 1, &pixels).unwrap();
+        let decoded = service.decode_rgba(&stored.reference).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.rgba, pixels);
+        let other = service.store_rgba(1, 1, &[1, 2, 3, 4]).unwrap();
+        let path = service.path_for_reference(&stored.reference).unwrap();
+        fs::write(path, service.read(&other.reference).unwrap()).unwrap();
+        assert!(matches!(
+            service.decode_rgba(&stored.reference),
+            Err(ImageError::Corrupt)
+        ));
+
+        let broken = service
+            .store_png_bytes(b"\x89PNG\r\n\x1a\ntruncated")
+            .unwrap();
+        assert!(matches!(
+            service.read(&broken.reference),
+            Err(ImageError::Corrupt)
+        ));
+        assert!(matches!(
+            service.decode_rgba(&broken.reference),
+            Err(ImageError::Corrupt)
+        ));
     }
 
     #[test]

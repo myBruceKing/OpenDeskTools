@@ -52,7 +52,7 @@ function App() {
   const [overview, setOverview] = useState<OverviewViewModel>(EMPTY_OVERVIEW_VIEW_MODEL);
   const [overviewLoadState, setOverviewLoadState] = useState<OverviewLoadState>("loading");
   const [route, setRoute] = useState<AppRoute>(readInitialRoute);
-  const overviewRequest = useRef(0);
+  const overviewRequest = useRef<{ usageChanged: boolean } | null>(null);
   const themeController = useThemeController();
   const { systemDark, systemReducedMotion } = useSystemThemePreferences();
   const themeBackground = useThemeBackgroundImage(
@@ -68,28 +68,31 @@ function App() {
   useDesktopWebViewGuards();
 
   const refreshOverview = useCallback(async () => {
-    const request = ++overviewRequest.current;
+    // Navigation and explicit refreshes supersede older reads. Usage events mark this read for a follow-up.
+    const request = { usageChanged: false };
+    overviewRequest.current = request;
     setOverviewLoadState((current) => (current === "ready" ? current : "loading"));
-    try {
-      const viewModel = await overviewClient.load();
-      if (request === overviewRequest.current) {
-        setOverview(viewModel);
-        setOverviewLoadState("ready");
+    let viewModel: OverviewViewModel | null;
+    do {
+      request.usageChanged = false;
+      try {
+        viewModel = await overviewClient.load();
+      } catch (error: unknown) {
+        console.error("Unable to load the overview view model", error);
+        viewModel = null;
       }
-    } catch (error: unknown) {
-      console.error("Unable to load the overview view model", error);
-      if (request === overviewRequest.current) {
-        setOverview(EMPTY_OVERVIEW_VIEW_MODEL);
-        setOverviewLoadState("error");
-      }
-    }
+      if (overviewRequest.current !== request) return;
+    } while (request.usageChanged);
+    overviewRequest.current = null;
+    setOverview(viewModel ?? EMPTY_OVERVIEW_VIEW_MODEL);
+    setOverviewLoadState(viewModel ? "ready" : "error");
   }, []);
 
   useEffect(() => {
     void refreshOverview();
 
     return () => {
-      overviewRequest.current += 1;
+      overviewRequest.current = null;
     };
   }, [refreshOverview]);
 
@@ -99,9 +102,12 @@ function App() {
 
     void overviewClient
       .subscribeToUsageChanges(() => {
-        if (active) {
-          void refreshOverview();
+        if (!active) return;
+        if (overviewRequest.current) {
+          overviewRequest.current.usageChanged = true;
+          return;
         }
+        void refreshOverview();
       })
       .then((stop) => {
         if (active) {
