@@ -21,8 +21,11 @@ pub(super) fn parse_hdrop(bytes: &[u8]) -> Result<ClipboardFiles, ()> {
         return Err(());
     }
     let units = payload
-        .chunks_exact(2)
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect::<Vec<_>>();
     if units.len() < 2 || units[units.len() - 2..] != [0, 0] {
         return Err(());
@@ -73,7 +76,9 @@ pub(super) fn parse_png(bytes: &[u8]) -> Result<ClipboardImage, ()> {
     let rgba = match output.color_type {
         png::ColorType::Rgba => decoded,
         png::ColorType::Rgb => decoded
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         png::ColorType::Grayscale => decoded
@@ -81,7 +86,9 @@ pub(super) fn parse_png(bytes: &[u8]) -> Result<ClipboardImage, ()> {
             .flat_map(|value| [value, value, value, 255])
             .collect(),
         png::ColorType::GrayscaleAlpha => decoded
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
         png::ColorType::Indexed => return Err(()),

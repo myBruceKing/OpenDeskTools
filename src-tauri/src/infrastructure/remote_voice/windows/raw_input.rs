@@ -395,8 +395,10 @@ fn decode_hid_report(report: &[u8]) -> Option<BTreeSet<&'static str>> {
     };
     Some(
         payload
-            .chunks_exact(2)
-            .filter_map(|slot| match u16::from_le_bytes([slot[0], slot[1]]) {
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|slot| match u16::from_le_bytes(*slot) {
                 0xf1 => Some("back"),
                 0x28 => Some("ok"),
                 0x35 => Some("tv"),

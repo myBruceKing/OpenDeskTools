@@ -16,6 +16,18 @@ pub const MAX_PNG_BYTES: u64 = 64 * 1024 * 1024;
 const IMAGE_DIRECTORY: &str = "files/clipboard/images";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Copy a validated RGBA row or buffer to BGRA, or vice versa. Preserve alpha.
+#[inline]
+pub(super) fn copy_swapping_red_blue(source: &[u8], target: &mut [u8]) {
+    debug_assert_eq!(source.len(), target.len());
+    debug_assert_eq!(source.len() % 4, 0);
+    let (pixels, _) = source.as_chunks::<4>();
+    let (output, _) = target.as_chunks_mut::<4>();
+    for (&[red, green, blue, alpha], pixel) in pixels.iter().zip(output) {
+        *pixel = [blue, green, red, alpha];
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ImageError {
     #[error("image dimensions or data are invalid")]

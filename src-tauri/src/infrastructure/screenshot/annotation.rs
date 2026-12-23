@@ -247,9 +247,7 @@ fn draw_text(
     }
 
     let mut bgra = vec![0u8; byte_count];
-    for (source, destination) in image.rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
-        destination.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-    }
+    crate::infrastructure::image::copy_swapping_red_blue(&image.rgba, &mut bgra);
     let mut info: BITMAPINFO = unsafe { zeroed() };
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -329,7 +327,12 @@ fn draw_text(
         );
         copy_nonoverlapping(pixels.cast::<u8>(), bgra.as_mut_ptr(), byte_count);
     }
-    for (source, destination) in bgra.chunks_exact(4).zip(image.rgba.chunks_exact_mut(4)) {
+    for (source, destination) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(image.rgba.as_chunks_mut::<4>().0)
+    {
         destination.copy_from_slice(&[source[2], source[1], source[0], 255]);
     }
     unsafe {
@@ -611,7 +614,9 @@ mod tests {
 
         assert!(image
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[..3] != [255, 255, 255]));
     }
 }

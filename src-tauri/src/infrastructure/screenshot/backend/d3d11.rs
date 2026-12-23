@@ -150,7 +150,9 @@ pub(super) fn read_bgra_texture(
         source_desc.Height,
     )?;
     if bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|pixel| pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0)
     {
         return Err(ScreenshotError::BackendUnavailable(format!(

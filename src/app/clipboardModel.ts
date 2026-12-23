@@ -195,11 +195,30 @@ export function createClipboardLoadingState(surfaceActive = false): ClipboardCon
   };
 }
 
-function truncateText(value: string, maximumLength: number) {
-  const characters = Array.from(value);
-  return characters.length <= maximumLength
-    ? value
-    : `${characters.slice(0, maximumLength).join("")}…`;
+const MAX_TITLE_CHARACTERS = 72;
+
+function clipboardTextTitle(text: string) {
+  const start = text.search(/\S/);
+  if (start === -1) return "空文本";
+  const newline = text.indexOf("\n", start);
+  const line = text.slice(start, newline === -1 ? text.length : newline).trimEnd();
+  if (line.length <= MAX_TITLE_CHARACTERS) return line;
+
+  let characters = 0;
+  let end = 0;
+  for (const character of line) {
+    if (characters === MAX_TITLE_CHARACTERS) return `${line.slice(0, end)}…`;
+    end += character.length;
+    characters++;
+  }
+  return line;
+}
+
+function codePointCount(text: string) {
+  if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
+  let count = 0;
+  for (const _ of text) count++;
+  return count;
 }
 
 function formatBytes(byteSize: number) {
@@ -274,11 +293,7 @@ export function toClipboardItemViewModel(item: ClipboardHistoryItem): ClipboardI
   }
 
   const rawText = item.textContent ?? "";
-  const firstReadableLine = rawText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean);
-  const title = truncateText(firstReadableLine ?? "空文本", 72);
+  const title = clipboardTextTitle(rawText);
   const preview = rawText.length > 0 ? rawText : "（空文本）";
 
   return {
@@ -290,7 +305,7 @@ export function toClipboardItemViewModel(item: ClipboardHistoryItem): ClipboardI
     sourceApp,
     sourceProcess,
     ...date,
-    size: `${Array.from(rawText).length} 字符（${formatBytes(item.byteSize)}）`,
+    size: `${codePointCount(rawText)} 字符（${formatBytes(item.byteSize)}）`,
     favorite: item.isFavorite,
     locked: false,
     privacy: "unknown",

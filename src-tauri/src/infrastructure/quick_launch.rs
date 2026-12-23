@@ -86,6 +86,14 @@ impl SavedQuickLaunchApp {
     fn matches_path(&self, path: &str) -> bool {
         self.path.trim().eq_ignore_ascii_case(path.trim())
     }
+
+    fn effective_icon_path(&self) -> &str {
+        if self.icon_path.is_empty() {
+            &self.path
+        } else {
+            &self.icon_path
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -344,23 +352,33 @@ impl QuickLaunchService {
     }
 
     pub fn icon_bytes(&self, path: &str) -> Result<Vec<u8>, QuickLaunchError> {
-        let snapshot = self.snapshot()?;
-        let app = snapshot
-            .pinned_apps
-            .into_iter()
-            .chain(snapshot.discovered_apps)
-            .find(|app| normalized_path(&app.path) == normalized_path(path))
-            .ok_or(QuickLaunchError::Unavailable)?;
+        let (icon_path, icon_index) = self.icon_location(path)?;
         let reference = self
             .icons
-            .cache_icon(Path::new(&app.icon_path), app.icon_index)?
+            .cache_icon(Path::new(&icon_path), icon_index)?
             .ok_or(QuickLaunchError::Unavailable)?;
         self.icons.read(&reference).map_err(Into::into)
     }
 
+    fn icon_location(&self, path: &str) -> Result<(String, i32), QuickLaunchError> {
+        let find_icon = |apps: &[SavedQuickLaunchApp]| {
+            apps.iter()
+                .find(|app| app.matches_path(path))
+                .map(|app| (app.effective_icon_path().to_owned(), app.icon_index))
+        };
+        let pinned = find_icon(&self.lock_state()?.pinned_apps);
+        let discovered = self
+            .discovered
+            .lock()
+            .map_err(|_| QuickLaunchError::DiscoveryState)?;
+        pinned
+            .or_else(|| find_icon(&discovered))
+            .ok_or(QuickLaunchError::Unavailable)
+    }
+
     fn to_view_model(&self, app: SavedQuickLaunchApp) -> QuickLaunchApp {
         let available = Path::new(&app.path).is_file();
-        let icon_path = non_empty(app.icon_path.clone()).unwrap_or_else(|| app.path.clone());
+        let icon_path = app.effective_icon_path().to_owned();
         // Snapshot generation must never synchronously invoke the Shell icon
         // extractor for every discovered program. The UI asks for icons only
         // when a fixed item is actually displayed, keeping scans responsive.
@@ -1060,6 +1078,83 @@ mod tests {
             service.snapshot().unwrap().pinned_apps.len(),
             MAX_PINNED_APPS
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "local timing of real Windows Shell icon reads"]
+    fn measure_icon_bytes_with_full_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let service = QuickLaunchService::initialize(storage).unwrap();
+        let executable = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        service.pin(executable.clone(), None).unwrap();
+        let template = service.lock_state().unwrap().pinned_apps[0].clone();
+        let mut discovered = Vec::new();
+        for index in 0..MAX_DISCOVERED_APPS {
+            let path = temp.path().join(format!("app-{index}.exe"));
+            std::fs::write(&path, []).unwrap();
+            discovered.push(SavedQuickLaunchApp {
+                path: path.to_string_lossy().into_owned(),
+                ..template.clone()
+            });
+        }
+        *service.discovered.lock().unwrap() = discovered;
+        let expected = service.icon_bytes(&executable).unwrap();
+        let mut timings = Vec::new();
+        for _ in 0..31 {
+            let started = std::time::Instant::now();
+            let actual = service.icon_bytes(&executable).unwrap();
+            timings.push(started.elapsed().as_micros());
+            assert_eq!(actual, expected);
+        }
+        timings.sort_unstable();
+        eprintln!(
+            "ICON_MEASURE median={}us p90={}us requests=31 discovered={}",
+            timings[15], timings[27], MAX_DISCOVERED_APPS
+        );
+    }
+
+    #[test]
+    fn icon_lookup_prefers_pins_and_preserves_shortcut_icon_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(temp.path()).unwrap());
+        let legacy = r#"{"pinned_apps":[{"name":"Editor","path":"Editor.exe","source":"manual","visible":false}]}"#;
+        storage.write_settings(&[(SETTINGS_KEY, legacy)]).unwrap();
+        let service = QuickLaunchService::initialize(storage).unwrap();
+        let discovered = SavedQuickLaunchApp {
+            name: "Editor".into(),
+            path: "editor.EXE".into(),
+            icon_path: "icons.dll".into(),
+            icon_index: -12,
+            source: "shortcut".into(),
+            arguments: String::new(),
+            working_directory: None,
+            visible: true,
+        };
+        *service.discovered.lock().unwrap() = vec![
+            discovered.clone(),
+            SavedQuickLaunchApp {
+                path: "Other.exe".into(),
+                ..discovered
+            },
+        ];
+
+        assert_eq!(
+            service.icon_location(" EDITOR.exe ").unwrap(),
+            ("Editor.exe".into(), 0)
+        );
+        assert_eq!(
+            service.icon_location("other.EXE").unwrap(),
+            ("icons.dll".into(), -12)
+        );
+        assert!(matches!(
+            service.icon_location("unknown"),
+            Err(QuickLaunchError::Unavailable)
+        ));
     }
 
     #[cfg(windows)]

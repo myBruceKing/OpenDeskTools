@@ -21,6 +21,12 @@ pub use audio_capture::AudioCaptureSnapshot;
 
 const SETTINGS_KEY: &str = "remote_voice.settings";
 
+// Channel messages wake the workers immediately. Only a held action or audio
+// stream needs short ticks. Bound the idle wait for stop and settings changes.
+fn worker_wait(active: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if active { 5 } else { 40 })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteAction {

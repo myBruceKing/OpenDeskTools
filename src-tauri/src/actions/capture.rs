@@ -119,7 +119,7 @@ pub(crate) fn capture_and_notify<R: Runtime>(
                     main_window_handle(app).unwrap_or_default(),
                     image.width,
                     image.height,
-                    image.rgba.clone(),
+                    &image.rgba,
                     |sequence| runtime.clipboard_listener().suppress_sequence(sequence),
                 )
                 .map_err(map_capture_qr_error)?;

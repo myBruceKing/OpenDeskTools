@@ -51,6 +51,22 @@ describe("EMPTY_CLIPBOARD_VIEW_MODEL", () => {
     expect(item.size).toContain("32 B");
   });
 
+  it.each([
+    ["\t\r\n　\n", "空文本", 5],
+    ["\r\n　A\rB \r\nC", "A\rB", 10],
+    ["😀".repeat(72) + "  \nB", "😀".repeat(72), 76],
+    ["😀".repeat(72) + "x", "😀".repeat(72) + "…", 73],
+    ["\ud800x\udfff", "\ud800x\udfff", 3]
+  ] as const)("preserves the first readable line and counts Unicode code points", (text, title, count) => {
+    const item = toClipboardItemViewModel({
+      id: "1", revision: 1, kind: "text", textContent: text, sourceApplication: null,
+      sourceProcess: null, capturedAtMs: 0, byteSize: 123, isFavorite: false, sourceIconAvailable: false
+    });
+    expect(item.title).toBe(title);
+    expect(item.preview).toBe(text);
+    expect(item.size).toBe(`${count} 字符（123 B）`);
+  });
+
   it("does not invent an image preview when a future image record is received", () => {
     const item = toClipboardItemViewModel({
       id: "2",

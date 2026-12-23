@@ -274,7 +274,7 @@ fn extract_windows_icon(icon_path: &Path, icon_index: i32) -> Option<Vec<u8>> {
                 )
             };
             let mut rgba = Vec::with_capacity(bgra.len());
-            for pixel in bgra.chunks_exact(4) {
+            for pixel in bgra.as_chunks::<4>().0.iter() {
                 rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
             }
             result = Some(rgba);

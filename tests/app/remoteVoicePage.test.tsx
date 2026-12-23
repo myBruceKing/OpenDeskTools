@@ -485,7 +485,7 @@ describe("RemoteVoicePage", () => {
     mocks.load.mockResolvedValue(idle); mocks.refreshDevices.mockResolvedValue(idle);
     await render();
     expect(mocks.armAudioCapture).not.toHaveBeenCalled(); expect(mocks.saveAudioCapture).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("保存送入虚拟声卡前的音频，包含当前平滑和音量增益，未增加降噪");
+    expect(container.textContent).toContain("保存送入虚拟声卡前的音频，已做降噪、人声增强、增益和限幅处理");
     mocks.armAudioCapture.mockResolvedValue(audioCaptureSnapshot("armed"));
     await act(async () => button("录制下一段").click());
     expect(mocks.armAudioCapture).toHaveBeenCalledOnce();

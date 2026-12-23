@@ -15,7 +15,7 @@ use super::model::CapturedImage;
 use super::monitor::MonitorTopology;
 use super::overlay::{self, CaptureAction};
 use super::ScreenshotError;
-use crate::infrastructure::clipboard::{ClipboardError, ClipboardService, ClipboardWriteContent};
+use crate::infrastructure::clipboard::{ClipboardError, ClipboardService};
 use crate::infrastructure::clipboard_writer::{ClipboardWriter, ClipboardWriterError};
 use crate::infrastructure::debug_qa;
 
@@ -142,11 +142,9 @@ impl ScreenshotService {
     }
 
     pub fn record_image(&self, image: &CapturedImage) -> Result<bool, ScreenshotServiceError> {
-        let record = self.clipboard.record_application_image(
-            image.width,
-            image.height,
-            image.rgba.clone(),
-        )?;
+        let record =
+            self.clipboard
+                .record_application_image(image.width, image.height, &image.rgba)?;
         Ok(record.retained)
     }
 
@@ -154,18 +152,18 @@ impl ScreenshotService {
         &self,
         owner_window: usize,
         image: &CapturedImage,
-        mut suppress: F,
+        suppress: F,
     ) -> Result<(), ScreenshotServiceError>
     where
         F: FnMut(u32),
     {
-        let content = ClipboardWriteContent::Image {
-            width: image.width,
-            height: image.height,
-            rgba: image.rgba.clone(),
-        };
-        self.writer
-            .replace_current(owner_window, &content, &mut suppress)?;
+        self.writer.replace_image(
+            owner_window,
+            image.width,
+            image.height,
+            &image.rgba,
+            suppress,
+        )?;
         Ok(())
     }
 

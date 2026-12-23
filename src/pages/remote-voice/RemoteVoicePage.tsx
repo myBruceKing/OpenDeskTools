@@ -110,7 +110,7 @@ export function RemoteVoicePage() {
           </details> : null}
           <section className={styles.audioCapture} aria-label="音频留样">
             <ListRowTitle role="heading" aria-level={3}>音频留样</ListRowTitle>
-            <p className={styles.note}>只录下一段按住说话，松开语音键结束，最长 60 秒；保存送入虚拟声卡前的音频，包含当前平滑和音量增益，未增加降噪。</p>
+            <p className={styles.note}>只录下一段按住说话，松开语音键结束，最长 60 秒。保存送入虚拟声卡前的音频，已做降噪、人声增强、增益和限幅处理。</p>
             <div className={styles.statusRow} role="status" aria-live="polite"><span>留样状态</span><strong>{audioCapture ? audioCaptureLabels[audioCapture.state] : "当前不可用"}</strong></div>
             {audioCapture && audioCapture.sampleCount > 0 ? <p className={styles.note}>留样时长：{(audioCapture.sampleCount / audioCapture.sampleRate).toFixed(1)} 秒</p> : null}
             {audioCapture?.state === "ready" ? <p className={styles.note}>再次录制会替换内存中的旧音频，请先保存需要保留的内容。</p> : null}

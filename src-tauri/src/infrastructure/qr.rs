@@ -96,7 +96,7 @@ impl QrService {
                 width,
                 height,
                 rgba,
-            } => self.decode_image(owner_window, width, height, rgba, suppress),
+            } => self.decode_image(owner_window, width, height, &rgba, suppress),
             ClipboardWriteContent::Files { .. } => Err(QrError::UnsupportedContent),
         }
     }
@@ -116,7 +116,7 @@ impl QrService {
         }
         let (width, height, rgba) = render_qr_rgba(text)?;
         self.clipboard
-            .record_application_image(width, height, rgba.clone())?;
+            .record_application_image(width, height, &rgba)?;
         let system_clipboard_synced = self.sync_system_clipboard(
             owner_window,
             &ClipboardWriteContent::Image {
@@ -137,13 +137,13 @@ impl QrService {
         owner_window: usize,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        rgba: &[u8],
         suppress: F,
     ) -> Result<QrConversionResult, QrError>
     where
         F: FnMut(u32),
     {
-        let text = decode_qr_text(width, height, &rgba)?;
+        let text = decode_qr_text(width, height, rgba)?;
         self.clipboard.record_application_text(text.clone())?;
         let system_clipboard_synced =
             self.sync_system_clipboard(owner_window, &ClipboardWriteContent::Text(text), suppress);
@@ -231,77 +231,71 @@ fn decode_qr_text(width: u32, height: u32, rgba: &[u8]) -> Result<String, QrErro
         return Err(QrError::UnreadableImage);
     }
 
-    let grayscale = rgba_to_grayscale(rgba);
+    let mut pixels = rgba_to_grayscale(rgba);
+    if pixels.iter().all(|&value| value == pixels[0]) {
+        return Err(QrError::UnreadableImage);
+    }
+
+    // identify() resets its search state on each call and retains the pixel buffer.
+    let mut decoder = quircs::Quirc::default();
     let mut saw_non_text_payload = false;
-    if let Some(text) = decode_gray_qr(width, height, &grayscale, &mut saw_non_text_payload) {
+    let mut decode =
+        |w, h, data: &[u8]| decode_gray_qr(&mut decoder, w, h, data, &mut saw_non_text_payload);
+    if let Some(text) = decode(width, height, &pixels) {
         return Ok(text);
     }
-
-    let normalized = normalize_grayscale(&grayscale);
-    if normalized != grayscale {
-        if let Some(text) = decode_gray_qr(width, height, &normalized, &mut saw_non_text_payload) {
+    if normalize_grayscale(&mut pixels) {
+        if let Some(text) = decode(width, height, &pixels) {
             return Ok(text);
         }
     }
 
-    let threshold = otsu_threshold(&normalized);
-    for offset in [0_i8, -12, 12] {
-        let binary = threshold_grayscale(&normalized, threshold.saturating_add_signed(offset));
-        if let Some(text) = decode_gray_qr(width, height, &binary, &mut saw_non_text_payload) {
-            return Ok(text);
-        }
-    }
-
-    let sharpened = sharpen_grayscale(width, height, &normalized);
-    if let Some(text) = decode_gray_qr(width, height, &sharpened, &mut saw_non_text_payload) {
-        return Ok(text);
-    }
-    let sharpened_binary = threshold_grayscale(&sharpened, otsu_threshold(&sharpened));
-    if let Some(text) = decode_gray_qr(width, height, &sharpened_binary, &mut saw_non_text_payload)
-    {
-        return Ok(text);
-    }
-
-    if let Some((scaled_width, scaled_height, nearest, smooth)) =
-        upscale_low_resolution_grayscale(width, height, &normalized)
-    {
-        for scaled in [&nearest, &smooth] {
-            if let Some(text) = decode_gray_qr(
-                scaled_width,
-                scaled_height,
-                scaled,
-                &mut saw_non_text_payload,
-            ) {
-                return Ok(text);
-            }
-            let binary = threshold_grayscale(scaled, otsu_threshold(scaled));
-            if let Some(text) = decode_gray_qr(
-                scaled_width,
-                scaled_height,
-                &binary,
-                &mut saw_non_text_payload,
-            ) {
+    // Thresholding and sharpening cannot change an already black-and-white image.
+    let binary = pixels.iter().all(|&value| matches!(value, 0 | 255));
+    if !binary {
+        let threshold = otsu_threshold(&pixels);
+        for offset in [0_i8, -12, 12] {
+            let mask = threshold_grayscale(&pixels, threshold.saturating_add_signed(offset));
+            if let Some(text) = decode(width, height, &mask) {
                 return Ok(text);
             }
         }
-
-        let scaled_sharp = sharpen_grayscale(scaled_width, scaled_height, &smooth);
-        if let Some(text) = decode_gray_qr(
-            scaled_width,
-            scaled_height,
-            &scaled_sharp,
-            &mut saw_non_text_payload,
-        ) {
+        let sharp = sharpen_grayscale(width, height, &pixels);
+        if let Some(text) = decode(width, height, &sharp) {
             return Ok(text);
         }
-        let adaptive = adaptive_threshold_grayscale(scaled_width, scaled_height, &scaled_sharp);
-        if let Some(text) = decode_gray_qr(
-            scaled_width,
-            scaled_height,
-            &adaptive,
-            &mut saw_non_text_payload,
-        ) {
+        let mask = threshold_grayscale(&sharp, otsu_threshold(&sharp));
+        if let Some(text) = decode(width, height, &mask) {
             return Ok(text);
+        }
+    }
+
+    if let Some((w, h)) = upscale_dimensions(width, height) {
+        let image = GrayImage::from_raw(width, height, pixels).ok_or(QrError::UnreadableImage)?;
+        for filter in [
+            imageops::FilterType::Nearest,
+            imageops::FilterType::CatmullRom,
+        ] {
+            let scaled = imageops::resize(&image, w, h, filter).into_raw();
+            if let Some(text) = decode(w, h, &scaled) {
+                return Ok(text);
+            }
+            if !binary || filter != imageops::FilterType::Nearest {
+                let mask = threshold_grayscale(&scaled, otsu_threshold(&scaled));
+                if let Some(text) = decode(w, h, &mask) {
+                    return Ok(text);
+                }
+            }
+            if filter == imageops::FilterType::CatmullRom {
+                let sharp = sharpen_grayscale(w, h, &scaled);
+                if let Some(text) = decode(w, h, &sharp) {
+                    return Ok(text);
+                }
+                let mask = adaptive_threshold_grayscale(w, h, &sharp);
+                if let Some(text) = decode(w, h, &mask) {
+                    return Ok(text);
+                }
+            }
         }
     }
 
@@ -313,7 +307,9 @@ fn decode_qr_text(width: u32, height: u32, rgba: &[u8]) -> Result<String, QrErro
 }
 
 fn rgba_to_grayscale(rgba: &[u8]) -> Vec<u8> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| {
             let luminance =
                 (u32::from(pixel[0]) * 299 + u32::from(pixel[1]) * 587 + u32::from(pixel[2]) * 114)
@@ -325,12 +321,12 @@ fn rgba_to_grayscale(rgba: &[u8]) -> Vec<u8> {
 }
 
 fn decode_gray_qr(
+    decoder: &mut quircs::Quirc,
     width: u32,
     height: u32,
     grayscale: &[u8],
     saw_non_text_payload: &mut bool,
 ) -> Option<String> {
-    let mut decoder = quircs::Quirc::default();
     for candidate in decoder.identify(width as usize, height as usize, grayscale) {
         let Ok(code) = candidate else {
             continue;
@@ -350,13 +346,10 @@ fn decode_gray_qr(
     None
 }
 
-fn normalize_grayscale(grayscale: &[u8]) -> Vec<u8> {
-    if grayscale.is_empty() {
-        return Vec::new();
-    }
+fn normalize_grayscale(grayscale: &mut [u8]) -> bool {
     let mut histogram = [0_usize; 256];
-    for value in grayscale {
-        histogram[usize::from(*value)] += 1;
+    for &value in grayscale.iter() {
+        histogram[usize::from(value)] += 1;
     }
     let tail = (grayscale.len() / 100).max(1);
     let mut cumulative = 0_usize;
@@ -377,22 +370,16 @@ fn normalize_grayscale(grayscale: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    if high <= low.saturating_add(8) {
-        return grayscale.to_vec();
+    if high <= low.saturating_add(8) || (low == 0 && high == 255) {
+        return false;
     }
     let range = u32::from(high - low);
-    grayscale
-        .iter()
-        .map(|value| {
-            if *value <= low {
-                0
-            } else if *value >= high {
-                255
-            } else {
-                ((u32::from(*value - low) * 255) / range) as u8
-            }
-        })
-        .collect()
+    let lut: [u8; 256] =
+        std::array::from_fn(|i| (u32::from((i as u8).clamp(low, high) - low) * 255 / range) as u8);
+    for pixel in grayscale {
+        *pixel = lut[usize::from(*pixel)];
+    }
+    true
 }
 
 fn otsu_threshold(grayscale: &[u8]) -> u8 {
@@ -460,11 +447,7 @@ fn sharpen_grayscale(width: u32, height: u32, grayscale: &[u8]) -> Vec<u8> {
     sharpened
 }
 
-fn upscale_low_resolution_grayscale(
-    width: u32,
-    height: u32,
-    grayscale: &[u8],
-) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
+fn upscale_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
     let shortest = width.min(height);
     if shortest == 0 || shortest >= QR_MIN_DECODE_SIDE {
         return None;
@@ -478,22 +461,7 @@ fn upscale_low_resolution_grayscale(
     if u64::from(scaled_width) * u64::from(scaled_height) > QR_MAX_PREPROCESS_PIXELS {
         return None;
     }
-    let image = GrayImage::from_raw(width, height, grayscale.to_vec())?;
-    let nearest = imageops::resize(
-        &image,
-        scaled_width,
-        scaled_height,
-        imageops::FilterType::Nearest,
-    )
-    .into_raw();
-    let smooth = imageops::resize(
-        &image,
-        scaled_width,
-        scaled_height,
-        imageops::FilterType::CatmullRom,
-    )
-    .into_raw();
-    Some((scaled_width, scaled_height, nearest, smooth))
+    Some((scaled_width, scaled_height))
 }
 
 fn adaptive_threshold_grayscale(width: u32, height: u32, grayscale: &[u8]) -> Vec<u8> {
@@ -571,6 +539,22 @@ mod tests {
             decode_qr_text(canvas.width(), canvas.height(), canvas.as_raw()).unwrap(),
             payload
         );
+    }
+
+    #[test]
+    fn normalization_preserves_full_range_and_clamps_both_histogram_tails() {
+        let mut full = [0, 32, 127, 255];
+        assert!(!normalize_grayscale(&mut full));
+        assert_eq!(full, [0, 32, 127, 255]);
+        let mut narrow = [90, 92, 98];
+        assert!(!normalize_grayscale(&mut narrow));
+        assert_eq!(narrow, [90, 92, 98]);
+        let mut pixels = [100; 200];
+        pixels[..5].copy_from_slice(&[0, 50, 75, 150, 255]);
+        pixels[5] = 150;
+        assert!(normalize_grayscale(&mut pixels));
+        assert_eq!(&pixels[..6], &[0, 0, 63, 255, 255, 255]);
+        assert_eq!(pixels[6], 127);
     }
 
     #[test]

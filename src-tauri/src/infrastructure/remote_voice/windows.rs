@@ -35,6 +35,7 @@ use super::{
     SharedState,
 };
 
+mod audio_processing;
 mod raw_input;
 mod report_capture;
 
@@ -783,8 +784,24 @@ fn wait_voice_retry(shared: &Mutex<SharedState>, stop: &AtomicBool, delay: Durat
     }
 }
 
+impl RemoteVoiceSettings {
+    // An output change ends the current route. Gain alone is live, and the
+    // audio loop never needs to copy the button bindings.
+    fn refresh_voice_route(&mut self, latest: &Self) -> bool {
+        self.gain_db = latest.gain_db;
+        if self.voice_enabled == latest.voice_enabled
+            && self.audio_output_id == latest.audio_output_id
+        {
+            return false;
+        }
+        self.voice_enabled = latest.voice_enabled;
+        self.audio_output_id.clone_from(&latest.audio_output_id);
+        true
+    }
+}
+
 fn run_voice(
-    settings: RemoteVoiceSettings,
+    mut settings: RemoteVoiceSettings,
     shared: Arc<Mutex<SharedState>>,
     stop: Arc<AtomicBool>,
     sink: RemoteEventSink,
@@ -810,25 +827,31 @@ fn run_voice(
             keyboard_hook,
         )?;
         let name = connection.device.Name().map_err(api)?.to_string();
+        // Keep the decoder at unity gain. Boosting before noise reduction would clip loud speech.
         let mut pipeline = AtvvVoicePipeline::default();
-        pipeline.set_gain_db(settings.gain_db);
         let mut ready = false;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut last_audio = Instant::now();
         let mut last_extend = Instant::now();
         let mut last_status = Instant::now();
-        let mut previous_voice_route = (settings.voice_enabled, settings.audio_output_id.clone());
         let result = (|| {
             while !stop.load(Ordering::Acquire) {
-                let settings = shared.lock().map_err(super::lock_error)?.settings.clone();
+                let streaming = pipeline.state() == sayall_atvv::VoiceSessionState::Streaming;
+                let first_message = control_receiver.recv_timeout(super::worker_wait(streaming));
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let route_changed = {
+                    let state = shared.lock().map_err(super::lock_error)?;
+                    settings.refresh_voice_route(&state.settings)
+                };
                 gate.set_enabled(
                     settings.voice_enabled
                         && settings.audio_output_id.is_some()
                         && filter_error.is_none(),
                 );
-                pipeline.set_gain_db(settings.gain_db);
-                let voice_route = (settings.voice_enabled, settings.audio_output_id.clone());
-                if previous_voice_route != voice_route {
+                voice.gain_db = settings.gain_db;
+                if route_changed {
                     if let Err(error) = voice.finish(&stop) {
                         voice_error(&mut voice, &shared, &sink, error);
                     }
@@ -839,7 +862,6 @@ fn run_voice(
                             state.runtime.voice_state = "idle";
                         }
                     }
-                    previous_voice_route = voice_route;
                     if !settings.voice_enabled
                         && pipeline.state() == sayall_atvv::VoiceSessionState::Streaming
                     {
@@ -867,7 +889,6 @@ fn run_voice(
                         "遥控器音频队列溢出，已停止语音并释放按键，请重连。".to_owned(),
                     ));
                 }
-                let first_message = control_receiver.recv_timeout(Duration::from_millis(5));
                 for message in
                     std::iter::once(first_message).chain(control_receiver.try_iter().map(Ok))
                 {
@@ -1167,11 +1188,12 @@ fn accept_audio(
 ) -> Result<(), String> {
     if let PipelineOutput::Samples {
         generation,
-        samples,
+        mut samples,
     } = pipeline
         .handle_audio(bytes)
         .map_err(|e| format!("遥控器音频解码失败：{e}"))?
     {
+        voice.processor.process(&mut samples, voice.gain_db);
         let capture_completed = if let Ok(mut state) = shared.lock() {
             state.runtime.audio_samples = state
                 .runtime
@@ -1243,6 +1265,7 @@ fn start_voice_session(
     sink: &RemoteEventSink,
     start_output: impl FnOnce(&mut VoiceOutput) -> Result<(), String>,
 ) -> Result<(), String> {
+    voice.processor = audio_processing::VoiceProcessor::default();
     shared
         .lock()
         .map_err(super::lock_error)?
@@ -1349,6 +1372,8 @@ impl Drop for AudioPump {
 }
 
 struct VoiceOutput {
+    processor: audio_processing::VoiceProcessor,
+    gain_db: f32,
     audio: Option<AudioPump>,
     shortcut: VoiceShortcut,
     input_observation: super::input_observation::InputObservation,
@@ -1358,6 +1383,8 @@ struct VoiceOutput {
 impl Default for VoiceOutput {
     fn default() -> Self {
         Self {
+            processor: audio_processing::VoiceProcessor::default(),
+            gain_db: 0.0,
             audio: None,
             shortcut: VoiceShortcut::default(),
             input_observation: super::input_observation::InputObservation::idle(),
@@ -1910,7 +1937,28 @@ mod tests {
     }
 
     #[test]
-    fn armed_audio_capture_keeps_decoded_tail_pcm_when_voice_output_cannot_start() {
+    fn live_gain_changes_keep_the_route_but_changing_or_disabling_output_releases_it() {
+        let mut current = RemoteVoiceSettings {
+            audio_output_id: Some("first".into()),
+            ..Default::default()
+        };
+        let mut latest = current.clone();
+        latest.gain_db = 6.0;
+        latest.button_mappings.clear();
+        assert!(!current.refresh_voice_route(&latest));
+        assert_eq!(current.gain_db, 6.0);
+        assert!(!current.button_mappings.is_empty());
+        latest.audio_output_id = Some("second".into());
+        assert!(current.refresh_voice_route(&latest));
+        assert_eq!(current.audio_output_id, latest.audio_output_id);
+        assert!(!current.refresh_voice_route(&latest));
+        latest.voice_enabled = false;
+        assert!(current.refresh_voice_route(&latest));
+        assert!(!current.voice_enabled);
+    }
+
+    #[test]
+    fn armed_capture_keeps_enhanced_tail_with_fresh_state_even_when_output_fails() {
         use super::super::RemoteVoiceService;
         use crate::infrastructure::storage::StorageService;
 
@@ -1934,6 +1982,9 @@ mod tests {
             panic!("expected a new generation");
         };
         let mut voice = VoiceOutput::default();
+        voice.gain_db = 12.0;
+        // A previous loud session must not suppress the first syllable of this session.
+        voice.processor.process(&mut [i16::MAX; 80], voice.gain_db);
         start_voice_session(generation, &mut voice, &service.shared, &sink, |voice| {
             // The absent route fails before any audio endpoint or keyboard API is called.
             voice.start(
@@ -1977,6 +2028,8 @@ mod tests {
         assert_eq!(snapshot.audio_capture.state, "ready");
         assert_eq!(snapshot.audio_capture.end_reason, Some("released"));
         assert_eq!(snapshot.audio_capture.sample_count, 8);
+        let mut expected = vec![0, 2, 0, -13, -22, -34, -87, -184];
+        audio_processing::VoiceProcessor::default().process(&mut expected, 12.0);
         assert_eq!(
             service
                 .shared
@@ -1985,7 +2038,7 @@ mod tests {
                 .audio_capture
                 .samples_to_save()
                 .unwrap(),
-            vec![0, 2, 0, -13, -22, -34, -87, -184]
+            expected
         );
         assert!(accept_audio(&mut pipeline, &mut voice, &service.shared, &sink, &[0; 4]).is_err());
         assert_eq!(service.snapshot().unwrap().audio_capture.sample_count, 8);

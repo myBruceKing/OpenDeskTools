@@ -1666,7 +1666,7 @@ mod windows_impl {
     fn dimmed_bgra(source: &[u8], overlay_alpha: u8) -> Vec<u8> {
         let retained = u16::from(255 - overlay_alpha);
         let mut output = source.to_vec();
-        for pixel in output.chunks_exact_mut(4) {
+        for pixel in output.as_chunks_mut::<4>().0 {
             pixel[0] = ((u16::from(pixel[0]) * retained + 127) / 255) as u8;
             pixel[1] = ((u16::from(pixel[1]) * retained + 127) / 255) as u8;
             pixel[2] = ((u16::from(pixel[2]) * retained + 127) / 255) as u8;

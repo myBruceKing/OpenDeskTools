@@ -19,8 +19,14 @@ pub fn crop_snapshot(
     // Keep those pixels opaque black so clipboard/file consumers receive an
     // ordinary desktop bitmap rather than unexpected transparency.
     let mut rgba = vec![0u8; output_len];
-    for alpha in rgba.iter_mut().skip(3).step_by(4) {
-        *alpha = 255;
+    if !snapshot
+        .frames
+        .iter()
+        .any(|frame| frame.monitor.physical_bounds.intersection(selection) == Some(selection))
+    {
+        for alpha in rgba.iter_mut().skip(3).step_by(4) {
+            *alpha = 255;
+        }
     }
 
     let output_width = usize::try_from(width).map_err(|_| ScreenshotError::ArithmeticOverflow)?;
@@ -71,55 +77,22 @@ fn copy_intersection(
     let destination_x = coordinate_offset(intersection.left, selection.left)?;
     let destination_y = coordinate_offset(intersection.top, selection.top)?;
 
+    // Both rectangles are clipped and the frame stride and buffer length were
+    // validated. Check each row once, including for padded monitor buffers.
+    let row_bytes = copy_width
+        .checked_mul(4)
+        .ok_or(ScreenshotError::ArithmeticOverflow)?;
     for row in 0..copy_height {
-        let source_row = source_y
-            .checked_add(row)
-            .and_then(|value| value.checked_mul(frame.stride))
-            .ok_or(ScreenshotError::ArithmeticOverflow)?;
-        let source_start = source_row
-            .checked_add(
-                source_x
-                    .checked_mul(4)
-                    .ok_or(ScreenshotError::ArithmeticOverflow)?,
-            )
-            .ok_or(ScreenshotError::ArithmeticOverflow)?;
-        let destination_row = destination_y
-            .checked_add(row)
-            .and_then(|value| value.checked_mul(output_width))
-            .ok_or(ScreenshotError::ArithmeticOverflow)?;
-        let destination_start = destination_row
-            .checked_add(destination_x)
-            .and_then(|value| value.checked_mul(4))
-            .ok_or(ScreenshotError::ArithmeticOverflow)?;
-        for column in 0..copy_width {
-            let source = source_start
-                .checked_add(
-                    column
-                        .checked_mul(4)
-                        .ok_or(ScreenshotError::ArithmeticOverflow)?,
-                )
-                .ok_or(ScreenshotError::ArithmeticOverflow)?;
-            let destination = destination_start
-                .checked_add(
-                    column
-                        .checked_mul(4)
-                        .ok_or(ScreenshotError::ArithmeticOverflow)?,
-                )
-                .ok_or(ScreenshotError::ArithmeticOverflow)?;
-            let source_pixel = frame
-                .bgra
-                .get(source..source + 4)
-                .ok_or(ScreenshotError::InvalidFrame)?;
-            let destination_pixel = output
-                .get_mut(destination..destination + 4)
-                .ok_or(ScreenshotError::InvalidFrame)?;
-            destination_pixel.copy_from_slice(&[
-                source_pixel[2],
-                source_pixel[1],
-                source_pixel[0],
-                source_pixel[3],
-            ]);
-        }
+        let source = (source_y + row) * frame.stride + source_x * 4;
+        let destination = ((destination_y + row) * output_width + destination_x) * 4;
+        let src = frame
+            .bgra
+            .get(source..source + row_bytes)
+            .ok_or(ScreenshotError::InvalidFrame)?;
+        let dst = output
+            .get_mut(destination..destination + row_bytes)
+            .ok_or(ScreenshotError::InvalidFrame)?;
+        crate::infrastructure::image::copy_swapping_red_blue(src, dst);
     }
     Ok(())
 }
@@ -179,6 +152,19 @@ mod tests {
         .unwrap();
         let image = crop_snapshot(&snapshot, bounds).unwrap();
         assert_eq!(image.rgba, vec![30, 20, 10, 255, 60, 50, 40, 128]);
+    }
+
+    #[test]
+    fn crop_respects_padded_rows_and_offsets_in_both_axes() {
+        let bounds = PhysicalRect::new(-2, -1, 0, 2).unwrap();
+        let mut display = frame("padded", bounds, &[[0; 4]; 6]);
+        display.stride = 10;
+        display.bgra = vec![99; 30];
+        display.bgra[14..18].copy_from_slice(&[1, 2, 3, 4]);
+        display.bgra[24..28].copy_from_slice(&[5, 6, 7, 8]);
+        let snapshot = VirtualDesktopSnapshot::new(1, 0, vec![display], vec![]).unwrap();
+        let image = crop_snapshot(&snapshot, PhysicalRect::new(-1, 0, 0, 2).unwrap()).unwrap();
+        assert_eq!(image.rgba, [3, 2, 1, 4, 7, 6, 5, 8]);
     }
 
     #[test]

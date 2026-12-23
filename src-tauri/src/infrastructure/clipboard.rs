@@ -250,7 +250,6 @@ impl ClipboardService {
     }
 
     pub fn update_settings(&self, settings: ClipboardSettings) -> Result<u64, ClipboardError> {
-        clipboard_settings::validate(&settings)?;
         clipboard_settings::save(&self.storage, &settings)?;
         *self
             .settings
@@ -279,7 +278,7 @@ impl ClipboardService {
         &self,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        rgba: &[u8],
     ) -> Result<ClipboardRecordResult, ClipboardError> {
         let source =
             application_clipboard_source(current_timestamp_ms(), std::env::current_exe().ok());
@@ -396,7 +395,7 @@ impl ClipboardService {
         &self,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        rgba: impl AsRef<[u8]>,
         metadata: ClipboardCaptureMetadata,
     ) -> Result<ClipboardRecordResult, ClipboardError> {
         let settings = self.settings()?;
@@ -408,7 +407,7 @@ impl ClipboardService {
         }
         validate_metadata(&metadata)?;
         let _lifecycle = self.lock_image_lifecycle()?;
-        let stored = self.images.store_rgba(width, height, &rgba)?;
+        let stored = self.images.store_rgba(width, height, rgba.as_ref())?;
         #[cfg(test)]
         if let Some(hook) = self.after_image_store_hook.lock().unwrap().clone() {
             hook(&metadata);
@@ -1466,7 +1465,7 @@ mod tests {
             .into_owned();
 
         let result = service
-            .record_application_image(1, 1, vec![16, 32, 48, 255])
+            .record_application_image(1, 1, &[16, 32, 48, 255])
             .unwrap();
         let item = result.item.unwrap();
 

@@ -1230,7 +1230,7 @@ mod platform {
         if rows != height as i32 {
             return Err(());
         }
-        for pixel in bgra.chunks_exact_mut(4) {
+        for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
             if pixel[3] == 0 {
                 pixel[3] = 255;
@@ -1271,82 +1271,54 @@ mod platform {
         }
 
         fn read_files(&mut self) -> Result<Option<ClipboardFiles>, ()> {
+            // Files are always probed first. Reset the source on every attempt,
+            // including retries after an early error before source_metadata().
             self.source = resolve_clipboard_source(&mut SystemProcessSourceApi);
-            let started = Instant::now();
-            crate::infrastructure::diagnostics::clipboard_event("read_files", "begin", 0, 0, 0);
-            let mut attempts = 1;
-            let result = read_files_with_retries(&mut SystemClipboardApi, || {
-                attempts += 1;
-                thread::sleep(OPEN_RETRY_DELAY);
-            });
-            let status = match &result {
-                Ok(Some(_)) => "data",
-                Ok(None) => "no_data",
-                Err(()) => "failed",
-            };
-            crate::infrastructure::diagnostics::clipboard_event(
-                "read_files",
-                status,
-                attempts,
-                started.elapsed().as_millis(),
-                0,
-            );
-            result
+            read_format("read_files", |api, wait| read_files_with_retries(api, wait))
         }
 
         fn read_image(&mut self) -> Result<Option<ClipboardImage>, ()> {
-            self.source = resolve_clipboard_source(&mut SystemProcessSourceApi);
-            let started = Instant::now();
-            crate::infrastructure::diagnostics::clipboard_event("read_image", "begin", 0, 0, 0);
-            let mut attempts = 1;
-            let result = read_image_with_retries(&mut SystemClipboardApi, || {
-                attempts += 1;
-                thread::sleep(OPEN_RETRY_DELAY);
-            });
-            let status = match &result {
-                Ok(Some(_)) => "data",
-                Ok(None) => "no_data",
-                Err(()) => "failed",
-            };
-            crate::infrastructure::diagnostics::clipboard_event(
-                "read_image",
-                status,
-                attempts,
-                started.elapsed().as_millis(),
-                0,
-            );
-            result
+            self.retry_missing_source();
+            read_format("read_image", |api, wait| read_image_with_retries(api, wait))
         }
 
         fn read_text(&mut self) -> Result<Option<String>, ()> {
-            if self.source == ClipboardSourceMetadata::default() {
-                self.source = resolve_clipboard_source(&mut SystemProcessSourceApi);
-            }
-            let started = Instant::now();
-            crate::infrastructure::diagnostics::clipboard_event("read_text", "begin", 0, 0, 0);
-            let mut attempts = 1;
-            let result = read_text_with_retries(&mut SystemClipboardApi, || {
-                attempts += 1;
-                thread::sleep(OPEN_RETRY_DELAY);
-            });
-            let status = match &result {
-                Ok(Some(_)) => "data",
-                Ok(None) => "no_data",
-                Err(()) => "failed",
-            };
-            crate::infrastructure::diagnostics::clipboard_event(
-                "read_text",
-                status,
-                attempts,
-                started.elapsed().as_millis(),
-                0,
-            );
-            result
+            self.retry_missing_source();
+            read_format("read_text", |api, wait| read_text_with_retries(api, wait))
         }
 
         fn source_metadata(&mut self) -> ClipboardSourceMetadata {
             mem::take(&mut self.source)
         }
+    }
+
+    impl WindowsClipboardReader {
+        fn retry_missing_source(&mut self) {
+            if self.source == ClipboardSourceMetadata::default() {
+                self.source = resolve_clipboard_source(&mut SystemProcessSourceApi);
+            }
+        }
+    }
+
+    fn read_format<T>(
+        stage: &'static str,
+        read: impl FnOnce(&mut SystemClipboardApi, &mut dyn FnMut()) -> Result<Option<T>, ()>,
+    ) -> Result<Option<T>, ()> {
+        use crate::infrastructure::diagnostics::clipboard_event;
+        let started = Instant::now();
+        clipboard_event(stage, "begin", 0, 0, 0);
+        let mut attempts = 1;
+        let result = read(&mut SystemClipboardApi, &mut || {
+            attempts += 1;
+            thread::sleep(OPEN_RETRY_DELAY);
+        });
+        let status = match &result {
+            Ok(Some(_)) => "data",
+            Ok(None) => "no_data",
+            Err(()) => "failed",
+        };
+        clipboard_event(stage, status, attempts, started.elapsed().as_millis(), 0);
+        result
     }
 
     fn clipboard_owned_by_current_process() -> bool {

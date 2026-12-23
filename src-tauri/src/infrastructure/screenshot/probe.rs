@@ -59,7 +59,9 @@ pub fn run_capture_probe() -> Result<ScreenshotProbeReport, ScreenshotError> {
                 byte_len: frame.bgra.len(),
                 non_black_pixels: frame
                     .bgra
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
                     .count(),
                 sha256: format!("{:x}", Sha256::digest(&frame.bgra)),

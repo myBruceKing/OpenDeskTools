@@ -67,6 +67,23 @@ impl ClipboardWriter {
         })
     }
 
+    /// A capture still needs its pixels for history after the system write.
+    pub fn replace_image(
+        &self,
+        owner_window: usize,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        mut suppress: impl FnMut(u32),
+    ) -> Result<u32, ClipboardWriterError> {
+        self.transaction(owner_window, |transaction| {
+            let format = image_format(width, height, rgba)?;
+            transaction
+                .replace_formats(&[format], &mut suppress)?
+                .ok_or(ClipboardWriterError::Busy)
+        })
+    }
+
     pub fn transaction<T, E, F>(&self, owner_window: usize, operation: F) -> Result<T, E>
     where
         E: From<ClipboardWriterError>,
@@ -116,10 +133,17 @@ impl ClipboardWriterTransaction<'_> {
     where
         F: FnMut(u32),
     {
-        let formats = formats_for_content(content)?;
+        self.replace_formats(&formats_for_content(content)?, suppress)
+    }
+
+    fn replace_formats(
+        &mut self,
+        formats: &[ClipboardFormatBytes],
+        suppress: &mut impl FnMut(u32),
+    ) -> Result<Option<u32>, ClipboardWriterError> {
         #[cfg(windows)]
         {
-            replace_current_formats_with_ops(&mut self.ops, &formats, suppress)
+            replace_current_formats_with_ops(&mut self.ops, formats, suppress)
         }
         #[cfg(not(windows))]
         {
@@ -147,15 +171,23 @@ fn formats_for_content(
             width,
             height,
             rgba,
-        } => Ok(vec![ClipboardFormatBytes {
-            format: CF_DIBV5_FORMAT,
-            bytes: rgba_to_dib_v5(*width, *height, rgba)?,
-        }]),
+        } => Ok(vec![image_format(*width, *height, rgba)?]),
         ClipboardWriteContent::Files { paths } => Ok(vec![ClipboardFormatBytes {
             format: CF_HDROP_FORMAT,
             bytes: paths_to_hdrop(paths)?,
         }]),
     }
+}
+
+fn image_format(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<ClipboardFormatBytes, ClipboardWriterError> {
+    Ok(ClipboardFormatBytes {
+        format: CF_DIBV5_FORMAT,
+        bytes: rgba_to_dib_v5(width, height, rgba)?,
+    })
 }
 
 fn paths_to_hdrop(paths: &[Vec<u16>]) -> Result<Vec<u8>, ClipboardWriterError> {
@@ -228,9 +260,7 @@ fn rgba_to_dib_v5(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Clipb
     dib[48..52].copy_from_slice(&0x0000_00ff_u32.to_le_bytes());
     dib[52..56].copy_from_slice(&0xff00_0000_u32.to_le_bytes());
     dib[56..60].copy_from_slice(&0x7352_4742_u32.to_le_bytes());
-    for (source, target) in rgba.chunks_exact(4).zip(dib[124..].chunks_exact_mut(4)) {
-        target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-    }
+    super::image::copy_swapping_red_blue(rgba, &mut dib[124..]);
     Ok(dib)
 }
 
@@ -785,8 +815,11 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
         assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
         let units = bytes[20..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect::<Vec<_>>();
         assert_eq!(&units[units.len() - 2..], &[0, 0]);
         let rebuilt = units[..units.len() - 1]

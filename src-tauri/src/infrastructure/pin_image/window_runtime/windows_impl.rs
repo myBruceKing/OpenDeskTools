@@ -259,7 +259,7 @@ pub fn render_text_card(text: &str) -> Result<PinImageData, NativeSurfaceError> 
         .ok_or(NativeSurfaceError::InvalidImage)?;
     let bgra = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), byte_count) };
     let mut rgba = vec![0u8; byte_count];
-    for (index, pixel) in bgra.chunks_exact(4).enumerate() {
+    for (index, pixel) in bgra.as_chunks::<4>().0.iter().enumerate() {
         let offset = index * 4;
         rgba[offset] = pixel[2];
         rgba[offset + 1] = pixel[1];

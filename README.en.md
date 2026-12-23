@@ -49,7 +49,9 @@ Voice GATT and full-button support recover independently. Temporary Bluetooth un
 
 In full takeover mode, the user has verified the first voice hold and transcription after interacting with the toolbox and returning to an editor on this setup. The basic channel retains the known issue where the first voice attempt may be rejected by the filtering check; it remains a separate acceptance item.
 
-Audio sampling can explicitly capture the next remote voice session, ending on release with a 60-second limit, then save it as WAV through a native dialog. Recording and automatic file storage are off by default. The sample contains the 16 kHz mono PCM before the virtual audio output, including the current smoothing and gain; no separate voice denoising is added. Capture remains available when input-method triggering fails, and cancelled or failed saves can be retried. The user has verified real recording, saving, and clear playback with the current Windows and RC001-MS setup; recognition accuracy requires separate acceptance.
+Remote voice audio is processed locally in Rust without a model. After decoding and smoothing, the app filters low-frequency rumble, attenuates background noise by frequency band and emphasizes speech. It then applies the configured gain, compression and peak limiting. Listening quality and WeType transcription accuracy still need testing on the device.
+
+Audio sampling is off by default. Arm the next session, hold the voice key to speak and release it to finish. The app keeps up to 60 seconds of the same processed 16 kHz mono PCM used for virtual audio output. Capture remains available if the input method fails to start. Only an explicit WAV save through the native dialog writes a file. You can retry a cancelled or failed save.
 
 Hold-to-shut-down defaults to 3 seconds and accepts 2–10 seconds. Releasing early, disconnecting, disabling the module, or changing the relevant mapping/duration cancels the hold. Hold-to-shut-down is not offered for the power key; bind it to another key. In basic mode, power may still trigger its native Windows behavior. System actions and final voice input require real-device acceptance.
 

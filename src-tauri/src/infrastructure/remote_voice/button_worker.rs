@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::buttons::ButtonActionCoordinator;
 use super::window_move::WindowMoveSelection;
@@ -153,11 +153,18 @@ fn run_with_picker(
     mut send_picker_key: impl FnMut(u16) -> Result<(), String>,
 ) {
     let Ok(state) = shared.lock() else { return };
-    let mut buttons = ButtonActionCoordinator::new(&state.settings);
+    let mut settings = state.settings.clone();
     drop(state);
+    let mut buttons = ButtonActionCoordinator::new(&settings);
     let mut input_merger = ButtonInputMerger::default();
     let mut picker_navigation = WindowPickerNavigation::default();
     let mut window_move = WindowMoveSelection::default();
+    publish_move_update(
+        window_move.update(&settings, input_merger.report_active),
+        window_move.is_active(),
+        &shared,
+        &sink,
+    );
     let clock = Instant::now();
     let mut dispatch = |action| {
         if stop.load(Ordering::Acquire) {
@@ -167,21 +174,42 @@ fn run_with_picker(
         publish_action_result(&result, &shared, &sink);
         result
     };
-    'worker: while !stop.load(Ordering::Acquire) {
-        let settings = match shared.lock() {
-            Ok(state) => state.settings.clone(),
-            Err(_) => break,
+    let refresh = |settings: &mut super::RemoteVoiceSettings,
+                   buttons: &mut ButtonActionCoordinator,
+                   window_move: &mut WindowMoveSelection,
+                   report_active| {
+        let Ok(state) = shared.lock() else {
+            return false;
         };
-        if buttons.update_configuration(&settings) {
-            publish(&buttons, &shared, &sink);
+        if state.settings == *settings && settings.enabled {
+            return true;
+        }
+        settings.clone_from(&state.settings);
+        drop(state);
+        if buttons.update_configuration(settings) {
+            publish(buttons, &shared, &sink);
         }
         publish_move_update(
-            window_move.update(&settings, input_merger.report_active),
+            window_move.update(settings, report_active),
             window_move.is_active(),
             &shared,
             &sink,
         );
-        let first = receiver.recv_timeout(Duration::from_millis(5));
+        true
+    };
+    'worker: while !stop.load(Ordering::Acquire) {
+        let active = buttons.has_pending_action() || window_move.is_active();
+        let first = receiver.recv_timeout(super::worker_wait(active));
+        if stop.load(Ordering::Acquire)
+            || !refresh(
+                &mut settings,
+                &mut buttons,
+                &mut window_move,
+                input_merger.report_active,
+            )
+        {
+            break;
+        }
         for input in std::iter::once(first).chain(receiver.try_iter().map(Ok)) {
             let edges = match input {
                 Ok(ButtonInput::ReportChannel(active)) => {
@@ -265,19 +293,18 @@ fn run_with_picker(
                 publish(&buttons, &shared, &sink);
             }
         }
-        let settings = match shared.lock() {
-            Ok(state) => state.settings.clone(),
-            Err(_) => break,
-        };
-        if buttons.update_configuration(&settings) {
-            publish(&buttons, &shared, &sink);
+        // A dispatch can change settings. Recheck before firing a repeat or a
+        // shutdown, without reading the same snapshot twice on an idle tick.
+        if (buttons.has_pending_action() || window_move.is_active())
+            && !refresh(
+                &mut settings,
+                &mut buttons,
+                &mut window_move,
+                input_merger.report_active,
+            )
+        {
+            break;
         }
-        publish_move_update(
-            window_move.update(&settings, input_merger.report_active),
-            window_move.is_active(),
-            &shared,
-            &sink,
-        );
         if buttons.has_pending_action()
             && window_picker::enabled(&settings, input_merger.report_active)
             && picker_visible()
@@ -375,6 +402,8 @@ fn publish(buttons: &ButtonActionCoordinator, shared: &Mutex<SharedState>, sink:
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::super::RemoteVoiceService;
     use super::*;
     use crate::infrastructure::{keyboard_hook::KeyboardHookBroker, storage::StorageService};
@@ -484,6 +513,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn first_raw_move_press_requires_report_channel_even_with_unchanged_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::initialize(directory.path()).unwrap());
+        let service = RemoteVoiceService::new(storage, KeyboardHookBroker::default());
+        {
+            let mut state = service.shared.lock().unwrap();
+            state.settings.enabled = true;
+            state
+                .settings
+                .button_mappings
+                .iter_mut()
+                .find(|mapping| mapping.button == "tv")
+                .unwrap()
+                .action = RemoteAction::WindowMoveHold;
+        }
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(ButtonInput::Edge {
+                source: ButtonInputSource::RawInput,
+                button: "tv",
+                pressed: true,
+                native_action: None,
+            })
+            .unwrap();
+        drop(sender);
+        run_with_picker(
+            Arc::clone(&service.shared),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|event| {
+                assert!(matches!(event, RemoteEvent::Changed));
+                Ok(())
+            }),
+            receiver,
+            || Ok(true),
+            || false,
+            |_| unreachable!(),
+        );
+        assert!(service
+            .snapshot()
+            .unwrap()
+            .runtime
+            .action_error
+            .unwrap()
+            .contains("完整按键支持"));
     }
 
     #[test]
