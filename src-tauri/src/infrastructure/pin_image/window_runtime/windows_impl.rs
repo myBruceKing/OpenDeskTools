@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::mem::{size_of, zeroed};
-use std::ptr::{copy_nonoverlapping, null, null_mut};
+use std::mem::{size_of, zeroed, MaybeUninit};
+use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -1221,11 +1221,9 @@ fn hit_test(context: &PinWindowContext, point: POINT) -> LRESULT {
 }
 
 fn render_layered(window: HWND, context: &PinWindowContext) -> Result<(), NativeSurfaceError> {
-    let pixels = scaled_premultiplied_bgra(
-        &context.image,
-        context.geometry.width,
-        context.geometry.height,
-    )?;
+    let width = context.geometry.width;
+    let height = context.geometry.height;
+    let pixel_count = pin_pixel_count(width, height)?;
     let screen_dc = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(null_mut()) };
     if screen_dc.is_null() {
         return Err(NativeSurfaceError::WindowsApi("GetDC"));
@@ -1238,19 +1236,23 @@ fn render_layered(window: HWND, context: &PinWindowContext) -> Result<(), Native
         return Err(NativeSurfaceError::WindowsApi("CreateCompatibleDC"));
     }
     let mut bits = null_mut();
-    let info = bitmap_info(context.geometry.width, context.geometry.height);
+    let info = bitmap_info(width, height);
     let bitmap =
         unsafe { CreateDIBSection(memory_dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
     if bitmap.is_null() || bits.is_null() {
         unsafe {
+            if !bitmap.is_null() {
+                let _ = DeleteObject(bitmap as HGDIOBJ);
+            }
             let _ = DeleteDC(memory_dc);
             let _ = windows_sys::Win32::Graphics::Gdi::ReleaseDC(null_mut(), screen_dc);
         }
         return Err(NativeSurfaceError::WindowsApi("CreateDIBSection"));
     }
-    unsafe {
-        copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
-    }
+    // This new top-down 32-bit DIB has no row padding and is not yet selected into a DC.
+    let pixels =
+        unsafe { std::slice::from_raw_parts_mut(bits.cast::<MaybeUninit<[u8; 4]>>(), pixel_count) };
+    write_premultiplied_bgra(&context.image, width as usize, pixels);
     let previous = unsafe { SelectObject(memory_dc, bitmap as HGDIOBJ) };
     if previous.is_null() || previous == HGDI_ERROR {
         unsafe {
@@ -1320,34 +1322,47 @@ fn position_layered(window: HWND, geometry: PinGeometry) -> Result<(), NativeSur
     }
 }
 
-fn scaled_premultiplied_bgra(
+fn pin_pixel_count(width: i32, height: i32) -> Result<usize, NativeSurfaceError> {
+    if width <= 0 || height <= 0 {
+        return Err(NativeSurfaceError::InvalidImage);
+    }
+    (width as usize)
+        .checked_mul(height as usize)
+        .filter(|pixels| *pixels <= MAX_PIN_MEMORY_BYTES / 4)
+        .ok_or(NativeSurfaceError::MemoryBudgetExceeded)
+}
+
+fn write_premultiplied_bgra(
     image: &PinImageData,
-    target_width: i32,
-    target_height: i32,
-) -> Result<Vec<u8>, NativeSurfaceError> {
-    let width = usize::try_from(target_width).map_err(|_| NativeSurfaceError::InvalidImage)?;
-    let height = usize::try_from(target_height).map_err(|_| NativeSurfaceError::InvalidImage)?;
-    let byte_count = width
-        .checked_mul(height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .filter(|bytes| *bytes <= MAX_PIN_MEMORY_BYTES)
-        .ok_or(NativeSurfaceError::MemoryBudgetExceeded)?;
-    let mut output = vec![0u8; byte_count];
-    for target_y in 0..height {
-        let source_y = target_y * image.height as usize / height;
-        for target_x in 0..width {
-            let source_x = target_x * image.width as usize / width;
-            let source = (source_y * image.width as usize + source_x) * 4;
-            let destination = (target_y * width + target_x) * 4;
-            let alpha = u16::from(image.rgba[source + 3]);
-            output[destination] = ((u16::from(image.rgba[source + 2]) * alpha + 127) / 255) as u8;
-            output[destination + 1] =
-                ((u16::from(image.rgba[source + 1]) * alpha + 127) / 255) as u8;
-            output[destination + 2] = ((u16::from(image.rgba[source]) * alpha + 127) / 255) as u8;
-            output[destination + 3] = alpha as u8;
+    width: usize,
+    output: &mut [MaybeUninit<[u8; 4]>],
+) {
+    let source = image.rgba.as_chunks::<4>().0;
+    let source_width = image.width as usize;
+    if width == source_width && output.len() == source.len() {
+        for (pixel, &rgba) in output.iter_mut().zip(source) {
+            pixel.write(premultiplied_bgra(rgba));
+        }
+        return;
+    }
+    let height = output.len() / width;
+    // Reuse the same nearest-neighbor columns for every row. Widen before multiplying on x86.
+    let sample = |position: usize, source: u32, target: usize| {
+        (position as u64 * u64::from(source) / target as u64) as u32
+    };
+    let columns: Vec<_> = (0..width).map(|x| sample(x, image.width, width)).collect();
+    for (y, row) in output.chunks_exact_mut(width).enumerate() {
+        let start = sample(y, image.height, height) as usize * source_width;
+        let source_row = &source[start..start + source_width];
+        for (pixel, &x) in row.iter_mut().zip(&columns) {
+            pixel.write(premultiplied_bgra(source_row[x as usize]));
         }
     }
-    Ok(output)
+}
+
+fn premultiplied_bgra([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let scale = |channel| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
+    [scale(b), scale(g), scale(r), a]
 }
 
 fn bitmap_info(width: i32, height: i32) -> BITMAPINFO {
@@ -1530,9 +1545,57 @@ mod tests {
             rgba: vec![255, 128, 64, 0, 200, 100, 50, 128],
             source_text: None,
         };
-        let bgra = scaled_premultiplied_bgra(&image, 2, 1).unwrap();
-        assert_eq!(&bgra[..4], &[0, 0, 0, 0]);
-        assert_eq!(&bgra[4..], &[25, 50, 100, 128]);
+        let mut output = [MaybeUninit::new([0xff; 4]); 2];
+        write_premultiplied_bgra(&image, 2, &mut output);
+        let bgra = output.map(|p| unsafe { p.assume_init() });
+        assert_eq!(bgra, [[0, 0, 0, 0], [25, 50, 100, 128]]);
+    }
+
+    #[test]
+    fn scaled_dib_samples_top_down_and_fills_every_pixel() {
+        let image = PinImageData {
+            width: 3,
+            height: 2,
+            rgba: vec![
+                1, 2, 3, 255, 200, 100, 50, 128, 7, 8, 9, 255, 10, 20, 30, 255, 40, 50, 60, 0, 70,
+                80, 90, 255,
+            ],
+            source_text: None,
+        };
+        let mut output = [MaybeUninit::new([0xff; 4]); 6];
+        write_premultiplied_bgra(&image, 2, &mut output);
+        let bgra = output.map(|p| unsafe { p.assume_init() });
+        assert_eq!(
+            bgra,
+            [
+                [3, 2, 1, 255],
+                [25, 50, 100, 128],
+                [3, 2, 1, 255],
+                [25, 50, 100, 128],
+                [30, 20, 10, 255],
+                [0, 0, 0, 0],
+            ]
+        );
+    }
+
+    #[test]
+    fn pin_dib_rejects_invalid_sizes_before_allocation() {
+        for (width, height) in [(0, 5), (-1, 1), (8, 0), (1, i32::MIN)] {
+            assert!(matches!(
+                pin_pixel_count(width, height),
+                Err(NativeSurfaceError::InvalidImage)
+            ));
+        }
+        assert_eq!(
+            pin_pixel_count(8192, 8192).unwrap(),
+            MAX_PIN_MEMORY_BYTES / 4
+        );
+        for (width, height) in [(8192, 8193), (i32::MAX, i32::MAX)] {
+            assert!(matches!(
+                pin_pixel_count(width, height),
+                Err(NativeSurfaceError::MemoryBudgetExceeded)
+            ));
+        }
     }
 
     #[test]
