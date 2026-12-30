@@ -5,7 +5,7 @@ export type RemoteButton =
 export type RemoteAction =
   | "native"
   | "none" | "clipboard_panel" | "screenshot" | "pin_image" | "qr_convert" | "tool_menu"
-  | "volume_up" | "volume_down" | "volume_mute" | "show_desktop" | "shutdown_hold" | "backspace" | "switch_window"
+  | "volume_up" | "volume_down" | "volume_mute" | "show_desktop" | "screen_off" | "shutdown_hold" | "backspace" | "switch_window"
   | "enter" | "arrow_up" | "arrow_down" | "arrow_left" | "arrow_right" | "window_move_hold";
 
 export type RemoteVoiceSettings = {

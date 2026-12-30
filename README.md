@@ -40,6 +40,7 @@ OpenDeskTools 是一款面向 Windows 10 / 11 的桌面工具箱。你可以把�
 
 | 版本 | 主要变化 |
 | --- | --- |
+| [v0.1.5](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.5) | 遥控器可自选按键熄屏，设置页的详细说明收进圆形问号。自有代码改用 MITNC-1.0，第三方组件保留各自许可。 |
 | [v0.1.4](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.4) | Win+V 面板切换选中项时复用未变化的行内容。快速启动在内存中缓存最多 48 个图标，剪贴板历史的来源图标仍单独保存。 |
 | [v0.1.3](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.3) | 贴图直接写入 Windows 位图。以 3840 × 2160 原尺寸重绘为例，省去约 31.6 MiB 的临时像素缓冲。 |
 | [v0.1.2](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.2) | 减少剪贴板主页面的重复渲染，逐行校验 PNG 预览，加快常见 Windows 位图解码。复制和保存贴图时共享原图。 |
@@ -63,6 +64,7 @@ OpenDeskTools 是一款面向 Windows 10 / 11 的桌面工具箱。你可以把�
 - **基本按键**可以独立于语音连接工作。基础通道可能保留 Windows 的原始动作，在已测试的 RC001-MS 上无法识别返回和音量加减，首次语音也可能被过滤。电源键仍可能触发系统行为。
 - **完整按键支持**默认关闭。启用时需要管理员权限，程序将随 Windows x64 构建内置的原生 DLL 加载到所选设备宿主中。停止接收后，组件可能驻留至宿主退出。按键默认保持原生，可逐键改绑或禁用。
 - **常用映射**包括退格、音量、静音、回车、方向键、显示桌面和切换窗口。完整接管时，方向键可在窗口选择器中导航，确认切换，返回取消。绑定移屏动作后，10 秒内按左或右移动当前窗口一次。
+- **熄屏**可自行绑定到遥控器按键。松开按键时请求 Windows 关闭显示器，电脑继续运行。此动作不改变自动熄屏时间。基本模式下电源键仍可能触发休眠，建议选用其他按键。
 - **长按关机**默认需要按住 3 秒，可调整为 2–10 秒。提前松开或断连会取消，电源键不提供此绑定。
 - **连接恢复**分别处理语音和完整按键通道，遇到暂时断连时按 2、5、10 秒间隔重试，主动断开或停用后停止重试。
 - **录音留样**默认关闭。点击「录制下一段」后最多保留 60 秒，使用与虚拟声卡相同的 16 kHz 单声道处理结果。即使输入法未启动也可留样，只有在保存对话框中确认才会写入 WAV。
@@ -126,4 +128,8 @@ cargo clippy --release --all-targets --locked --manifest-path src-tauri/Cargo.to
 
 ## 许可证与第三方组件
 
-项目根目录采用 [PolyForm Noncommercial License 1.0.0](./LICENSE)。仓库包含的 [SayAll ATVV 模块](./vendor/sayall-atvv/) 标注为 [GPL-3.0-only](./vendor/sayall-atvv/LICENSE)，详见[上游来源](./vendor/sayall-atvv/UPSTREAM.txt)。遥控器原生组件使用的 MinHook 许可见[第三方许可目录](./native/remote-input-agent/licenses/)。
+OpenDeskTools 自有代码（包括[遥控器原生组件](./native/remote-input-agent/LICENSE)）采用 [MIT + NO CLAUDE License（MITNC-1.0）](./LICENSE)。我们希望大家能自由学习、修改、分享这份代码，也欢迎把它用在商业产品中。
+
+授权对象不包括 Anthropic、其关联方及第 2 条定义的其他被排除方。独立用户仍可自行选择开发工具。分发副本、实质性部分或衍生作品时，请保留版权和许可声明，并将第 2 条的限制传递下去。完整条件见[许可正文](./LICENSE)。这是一份[自定义许可](https://github.com/the-shop/mitnc)，因限制了授权对象，不符合 [OSI 的开源定义](https://opensource.org/osd)。
+
+**分发完整程序前请注意**，Windows 版直接依赖 [SayAll ATVV](./vendor/sayall-atvv/)，该模块保留 [GPL-3.0-only](./vendor/sayall-atvv/LICENSE) 和[上游署名](./vendor/sayall-atvv/UPSTREAM.txt)。如果组合程序受 GPLv3 整体授权要求约束，MITNC-1.0 的排除条款与该要求存在冲突。仅凭项目自有代码的许可，无法确认可以分发包含该模块的完整程序。MinHook 等依赖的许可见[第三方许可目录](./native/remote-input-agent/licenses/)。

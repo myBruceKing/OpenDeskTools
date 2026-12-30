@@ -40,6 +40,7 @@ The main window lets you search, filter, favorite and delete history entries, ed
 
 | Version | Highlights |
 | --- | --- |
+| [v0.1.5](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.5) | Bind a remote button to turn off the display. Question marks reveal setup details on demand. Project-owned code now uses MITNC-1.0. Third-party licenses are unchanged. |
 | [v0.1.4](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.4) | The Win+V panel reuses unchanged row contents as you move the selection. Quick Launch caches up to 48 icons in memory. Clipboard history still stores its source icons separately. |
 | [v0.1.3](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.3) | Pins render directly into Windows bitmaps. Redrawing a 3840 × 2160 pin at its original size avoids a temporary pixel buffer of about 31.6 MiB. |
 | [v0.1.2](https://github.com/myBruceKing/OpenDeskTools/releases/tag/v0.1.2) | The main clipboard page skips redundant rendering. PNG previews are validated row by row, common Windows bitmaps decode faster, and copying or saving a pin shares its original pixels. |
@@ -63,6 +64,7 @@ OpenDeskTools decodes ATVV audio locally, filters low-frequency noise, reduces n
 - **Basic button handling** works independently of the voice connection. Windows may still perform the original action. The basic channel did not detect Back or Volume Up/Down on the tested RC001-MS, and the first voice attempt may be filtered out. The Power button can still trigger a system action.
 - **Full button support** is off by default. It requires administrator privileges to load a native DLL embedded in the Windows x64 build into the selected device host. The component may stay loaded until the host exits. Buttons retain their native behavior by default and can be remapped or disabled individually.
 - **Mappings** include Backspace, volume, mute, Enter, arrow keys, Show Desktop and window switching. With full button support active, navigate the window switcher with the arrow keys, confirm to switch or press Back to cancel. After triggering the move-to-monitor action, press Left or Right within 10 seconds to move the current window once.
+- **Turn off display (熄屏)** is an optional remote binding. Releasing the button asks Windows to turn off the display while the computer keeps running. The display timeout stays unchanged. Choose a key other than Power in basic mode, since Power may still put the computer to sleep.
 - **Hold to shut down** defaults to 3 seconds and can be set to 2–10 seconds. Releasing early or disconnecting cancels the action. This binding is unavailable for the Power button.
 - **Reconnection** runs independently for voice and full button support. Transient failures trigger retries at 2, 5 and then 10 second intervals. Disconnecting manually or disabling the feature stops retries.
 - **Audio sampling** is off by default. Arm the next recording to retain up to 60 seconds of the same processed 16 kHz mono audio sent to the virtual device. Sampling works even if the input method fails to start. A WAV file is written only when you confirm the save dialog.
@@ -126,4 +128,8 @@ Current priorities include mixed-DPI and multi-monitor setups, focus and shortcu
 
 ## License and third-party components
 
-The root [license](./LICENSE) is PolyForm Noncommercial License 1.0.0. The bundled [SayAll ATVV modules](./vendor/sayall-atvv/) declare [GPL-3.0-only](./vendor/sayall-atvv/LICENSE). See their [upstream attribution](./vendor/sayall-atvv/UPSTREAM.txt) and the [third-party licenses](./native/remote-input-agent/licenses/) for MinHook in the native remote component.
+OpenDeskTools' own code, including the [native remote component](./native/remote-input-agent/LICENSE), uses the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE). We welcome people learning from, modifying and sharing this code, including in commercial products.
+
+The license excludes Anthropic, its affiliates and the other parties defined in Section 2. Independent users may still choose their own development tools. When distributing copies, substantial portions or derivative works, retain the copyright and permission notices and pass on the Section 2 exclusion. See the [full terms](./LICENSE). This [custom license](https://github.com/the-shop/mitnc) restricts who can receive permission, so it does not meet the [OSI Open Source Definition](https://opensource.org/osd).
+
+**Before distributing the complete application**, note that the Windows build depends directly on [SayAll ATVV](./vendor/sayall-atvv/), which retains its [GPL-3.0-only license](./vendor/sayall-atvv/LICENSE) and [upstream attribution](./vendor/sayall-atvv/UPSTREAM.txt). If GPLv3 requires licensing the combined work as a whole under GPLv3, the MITNC-1.0 exclusion conflicts with that requirement. The license for our own code alone does not establish permission to distribute the combined application. See the [third-party notices](./native/remote-input-agent/licenses/) for MinHook and related components.

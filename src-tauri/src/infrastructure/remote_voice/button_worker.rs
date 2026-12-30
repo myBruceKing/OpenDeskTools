@@ -272,14 +272,14 @@ fn run_with_picker(
                         buttons.cancel_picker_bindings();
                         publish_action_result(&navigation, &shared, &sink);
                     }
-                    let _ = buttons.edge(button, false, None, 0, &mut dispatch);
+                    buttons.end_hold(button);
                     publish(&buttons, &shared, &sink);
                     continue;
                 }
                 if let Some(result) =
                     window_move.edge(button, pressed, clock.elapsed().as_millis() as u64)
                 {
-                    let _ = buttons.edge(button, false, None, 0, &mut dispatch);
+                    buttons.end_hold(button);
                     publish_move_update(result, window_move.is_active(), &shared, &sink);
                     continue;
                 }

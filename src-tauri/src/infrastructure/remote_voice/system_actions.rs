@@ -29,6 +29,7 @@ pub(crate) trait SystemActionPlatform {
     fn volume_down(&mut self) -> Result<(), String>;
     fn volume_mute(&mut self) -> Result<(), String>;
     fn show_desktop(&mut self) -> Result<(), String>;
+    fn screen_off(&mut self) -> Result<(), String>;
     fn switch_window(&mut self) -> Result<(), String>;
     fn shutdown(&mut self) -> Result<(), String>;
 }
@@ -48,6 +49,7 @@ pub(crate) fn execute(
         RemoteAction::VolumeDown => platform.volume_down(),
         RemoteAction::VolumeMute => platform.volume_mute(),
         RemoteAction::ShowDesktop => platform.show_desktop(),
+        RemoteAction::ScreenOff => platform.screen_off(),
         RemoteAction::SwitchWindow => platform.switch_window(),
         RemoteAction::ShutdownHold => platform.shutdown(),
         _ => Err("此动作不是系统动作。".to_owned()),
@@ -91,6 +93,18 @@ impl SystemActionPlatform for WindowsSystemActions {
     fn show_desktop(&mut self) -> Result<(), String> {
         ensure_modifiers_released("返回桌面")?;
         send_keys(&[(0x5b, true), (0x44, true), (0x44, false), (0x5b, false)])
+    }
+    fn screen_off(&mut self) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DefWindowProcW, GetDesktopWindow, SC_MONITORPOWER, WM_SYSCOMMAND,
+        };
+        let desktop = unsafe { GetDesktopWindow() };
+        if desktop.is_null() {
+            return Err("无法获取 Windows 桌面，未发送熄屏请求。".to_owned());
+        }
+        // Let Windows handle one display-power request without broadcasting to every app.
+        unsafe { DefWindowProcW(desktop, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2) };
+        Ok(())
     }
     fn switch_window(&mut self) -> Result<(), String> {
         ensure_modifiers_released("切换窗口")?;
@@ -366,6 +380,9 @@ impl SystemActionPlatform for WindowsSystemActions {
     }
     fn show_desktop(&mut self) -> Result<(), String> {
         Err("此平台不支持返回桌面。".to_owned())
+    }
+    fn screen_off(&mut self) -> Result<(), String> {
+        Err("此平台不支持熄屏。".to_owned())
     }
     fn switch_window(&mut self) -> Result<(), String> {
         Err("此平台不支持切换窗口。".to_owned())

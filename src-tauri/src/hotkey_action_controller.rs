@@ -31,6 +31,7 @@ pub(crate) fn queue_remote_action<R: Runtime>(
         | RemoteAction::VolumeDown
         | RemoteAction::VolumeMute
         | RemoteAction::ShowDesktop
+        | RemoteAction::ScreenOff
         | RemoteAction::SwitchWindow
         | RemoteAction::Backspace
         | RemoteAction::Enter

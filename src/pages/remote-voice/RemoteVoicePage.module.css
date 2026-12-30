@@ -32,6 +32,17 @@
   color: var(--text-secondary);
 }
 
+.help {
+  flex: 0 0 auto;
+  cursor: help;
+  border-radius: var(--radius-round);
+}
+
+.help:focus-visible {
+  outline: 2px solid var(--accent-link);
+  outline-offset: 2px;
+}
+
 .note,
 .deviceName,
 .statusRow {
@@ -50,6 +61,7 @@
 
 .mappingGrid {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3) var(--space-6);
 }
@@ -97,7 +109,7 @@
   padding-top: var(--space-3);
 }
 
-@media (max-width: 1019px) {
+@media (max-width: 959px) {
   .connectionGrid,
   .mappingGrid,
   .shutdownSettings {

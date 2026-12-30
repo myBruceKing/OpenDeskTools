@@ -1,8 +1,9 @@
 [package]
 name = "open-desk-tools"
-version = "0.1.4"
+version = "0.1.5"
 description = "OpenDeskTools"
 authors = ["OpenDeskTools"]
+license-file = "../LICENSE"
 edition = "2021"
 
 [features]

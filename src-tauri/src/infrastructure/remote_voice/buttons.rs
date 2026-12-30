@@ -43,6 +43,18 @@ impl ButtonActionCoordinator {
         false
     }
 
+    // Picker and move gestures also end holds, but only a real release may turn off the screen.
+    pub(super) fn end_hold(&mut self, button: &str) -> Option<RemoteAction> {
+        let held = self.held.remove(button)?;
+        if held.cancelled || held.completed {
+            return None;
+        }
+        if held.action == RemoteAction::ShutdownHold {
+            self.shutdown_state = "cancelled";
+        }
+        Some(held.action)
+    }
+
     pub(super) fn edge(
         &mut self,
         button: &'static str,
@@ -52,11 +64,10 @@ impl ButtonActionCoordinator {
         dispatch: &mut impl FnMut(RemoteAction) -> Result<(), String>,
     ) -> Result<bool, String> {
         if !pressed {
-            if let Some(held) = self.held.remove(button) {
-                if held.action == RemoteAction::ShutdownHold && !held.completed && !held.cancelled {
-                    self.shutdown_state = "cancelled";
-                    return Ok(true);
-                }
+            match self.end_hold(button) {
+                Some(RemoteAction::ShutdownHold) => return Ok(true),
+                Some(RemoteAction::ScreenOff) => dispatch(RemoteAction::ScreenOff)?,
+                _ => {}
             }
             return Ok(false);
         }
@@ -89,7 +100,7 @@ impl ButtonActionCoordinator {
             HeldAction {
                 action,
                 started_ms: now_ms,
-                completed: !is_shutdown,
+                completed: !is_shutdown && action != RemoteAction::ScreenOff,
                 cancelled: false,
                 repeat_due_ms,
             },
@@ -97,6 +108,10 @@ impl ButtonActionCoordinator {
         if is_shutdown {
             self.shutdown_state = "holding";
             return Ok(true);
+        }
+        // A key-up arriving after the display powers down can wake it immediately.
+        if action == RemoteAction::ScreenOff {
+            return Ok(false);
         }
         // Native volume/Backspace keys already have Windows behavior.
         // Report-layer and vendor VK_FF events still need mapped injection.
@@ -129,9 +144,11 @@ impl ButtonActionCoordinator {
     }
 
     pub(super) fn has_pending_action(&self) -> bool {
-        self.held
-            .values()
-            .any(|held| !held.cancelled && (!held.completed || held.repeat_due_ms.is_some()))
+        self.held.values().any(|held| {
+            !held.cancelled
+                && ((held.action == RemoteAction::ShutdownHold && !held.completed)
+                    || held.repeat_due_ms.is_some())
+        })
     }
 
     pub(super) fn tick(
@@ -265,6 +282,10 @@ mod tests {
         }
         fn show_desktop(&mut self) -> Result<(), String> {
             self.actions.push("desktop");
+            Ok(())
+        }
+        fn screen_off(&mut self) -> Result<(), String> {
+            self.actions.push("screen_off");
             Ok(())
         }
         fn switch_window(&mut self) -> Result<(), String> {
@@ -693,6 +714,59 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(platform.actions.len(), usize::from(native.is_none()));
+        }
+    }
+
+    #[test]
+    fn screen_off_waits_for_release_without_repeating_or_scheduling_a_timer() {
+        let mut buttons = ButtonActionCoordinator::new(&settings(RemoteAction::ScreenOff));
+        let mut platform = RecordingPlatform::default();
+        for time in [0, 50, 5000] {
+            buttons
+                .edge("menu", true, None, time, &mut |action| {
+                    execute(action, &mut platform)
+                })
+                .unwrap();
+            assert!(!buttons.has_pending_action());
+            buttons
+                .tick(time, true, &mut |action| execute(action, &mut platform))
+                .unwrap();
+        }
+        assert!(platform.actions.is_empty());
+        for time in [5001, 5002] {
+            buttons
+                .edge("menu", false, None, time, &mut |action| {
+                    execute(action, &mut platform)
+                })
+                .unwrap();
+        }
+        assert_eq!(platform.actions, ["screen_off"]);
+        assert_eq!(buttons.shutdown_state, "idle");
+    }
+
+    #[test]
+    fn cancelled_screen_off_never_fires_on_a_late_release() {
+        for reason in ["remap", "disconnect", "source", "gesture"] {
+            let mut buttons = ButtonActionCoordinator::new(&settings(RemoteAction::ScreenOff));
+            let mut unexpected = |_| panic!("cancelled screen off fired after {reason}");
+            buttons
+                .edge("menu", true, None, 0, &mut unexpected)
+                .unwrap();
+            match reason {
+                "remap" => {
+                    buttons.update_configuration(&settings(RemoteAction::Native));
+                }
+                "disconnect" => {
+                    buttons.tick(1, false, &mut unexpected).unwrap();
+                }
+                "source" => buttons.release_all(),
+                _ => {
+                    buttons.end_hold("menu");
+                }
+            }
+            buttons
+                .edge("menu", false, None, 2, &mut unexpected)
+                .unwrap();
         }
     }
 

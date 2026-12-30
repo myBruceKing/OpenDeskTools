@@ -59,6 +59,82 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
 describe("RemoteVoicePage", () => {
+  it.each([
+    ["遥控器连接说明", "Windows 蓝牙设置", ["配对", "刷新设备"]],
+    ["语音输入说明", "CABLE Output", ["微信输入法", "按住说话", "Ctrl+Win", "CABLE Input"]],
+    ["音频留样说明", "降噪", ["虚拟声卡", "人声增强", "增益", "限幅", "保存 WAV"]],
+    ["完整按键支持说明", "普通键盘不受影响", ["恢复基本模式", "语音键", "接收记录不能证明动作已完成"]],
+    ["按键动作说明", "长按连发", ["保持原生", "Windows", "禁用此键", "退格", "音量加减", "松开停止"]],
+    ["切换窗口与移屏说明", "方向键选择", ["确认键切换", "返回键取消", "10 秒", "恢复原绑定"]],
+    ["长按关机说明", "按满设定时长才关机", ["电视键", "菜单键", "提前松开", "断开连接", "停用遥控器", "映射", "时长", "取消"]]
+  ] as const)("opens %s on hover and keyboard focus without invoking the backend", async (label, hiddenDetail, details) => {
+    const current = reportCaptureSnapshot("listening");
+    current.settings.buttonMappings = [
+      { button: "tv", action: "switch_window" }, { button: "menu", action: "shutdown_hold" }
+    ];
+    mocks.load.mockResolvedValue(current);
+    mocks.refreshDevices.mockResolvedValue(current);
+    await render();
+    const hint = container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+    expect(hint?.textContent).toBe("?");
+    expect(hint.tabIndex).toBe(0);
+    const backend = Object.values(mocks);
+    const callsAfterLoad = backend.map((mock) => mock.mock.calls.length);
+    for (const interaction of ["hover", "focus"]) {
+      expect(document.body.textContent).not.toContain(hiddenDetail);
+      expect(hint.hasAttribute("aria-describedby")).toBe(false);
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      await act(async () => {
+        if (interaction === "focus") hint.focus();
+        else hint.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const tooltip = document.getElementById(hint.getAttribute("aria-describedby") ?? "");
+      expect(tooltip?.getAttribute("role")).toBe("tooltip");
+      for (const detail of [hiddenDetail, ...details]) expect(tooltip?.textContent).toContain(detail);
+      if (interaction === "hover") {
+        vi.useFakeTimers();
+        try {
+          await act(async () => {
+            hint.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+            vi.runOnlyPendingTimers();
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      } else {
+        await act(async () => { hint.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      }
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      expect(hint.hasAttribute("aria-describedby")).toBe(false);
+      expect(document.body.textContent).not.toContain(hiddenDetail);
+    }
+    expect(document.activeElement).toBe(hint);
+    expect(backend.map((mock) => mock.mock.calls.length)).toEqual(callsAfterLoad);
+  });
+
+  it("shows full device names and dismisses a focused hint when it scrolls out of view", async () => {
+    const current = snapshot();
+    current.settings.audioOutputId = "cable-1";
+    current.devices[0].name = "长设备名称".repeat(12);
+    current.audioOutputs[0].name = "长音频端点名称".repeat(12);
+    mocks.load.mockResolvedValue(current);
+    mocks.refreshDevices.mockResolvedValue(current);
+    await render();
+    const scroller = container.querySelector("header")!.nextElementSibling!;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 720, 500));
+    for (const [label, name] of [["遥控器连接说明", current.devices[0].name], ["语音输入说明", current.audioOutputs[0].name]]) {
+      const hint = container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+      const rect = vi.spyOn(hint, "getBoundingClientRect").mockReturnValue(new DOMRect(360, 200, 18, 18));
+      await act(async () => hint.focus());
+      await act(async () => { scroller.dispatchEvent(new Event("scroll")); });
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(name);
+      rect.mockReturnValue(new DOMRect(360, 80, 18, 18));
+      await act(async () => { scroller.dispatchEvent(new Event("scroll")); });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      expect(hint.hasAttribute("aria-describedby")).toBe(false);
+    }
+  });
+
   it("loads the saved Home move binding and shows the live direction-selection state", async () => {
     const current = reportCaptureSnapshot("listening");
     current.buttons = [{ id: "home", label: "主页" }];
@@ -92,7 +168,6 @@ describe("RemoteVoicePage", () => {
     } else {
       expect(mocks.updateSettings).not.toHaveBeenCalled();
     }
-    expect(container.textContent).toContain("10 秒内点左或右移动一次并结束");
   });
 
   it("uses only Ctrl+Win hold-to-talk and keeps the saved monitor-move binding", async () => {
@@ -101,7 +176,9 @@ describe("RemoteVoicePage", () => {
     mocks.load.mockResolvedValue(current); mocks.refreshDevices.mockResolvedValue(current);
     await render();
     expect(container.querySelector('[role="combobox"][aria-label="输入法触发方式"]')).toBeNull();
-    expect(container.textContent).toContain("按住说话”设为 Ctrl+Win");
+    expect(container.textContent).toContain("微信输入法");
+    expect(container.textContent).toContain("Ctrl+Win");
+    expect([...container.querySelectorAll("summary")].some((summary) => summary.textContent?.includes("首次使用"))).toBe(false);
     expect(container.textContent).not.toContain("Ctrl+Win+Shift");
     expect(container.textContent).not.toContain("点按触发");
     expect(mocks.updateSettings).not.toHaveBeenCalled();
@@ -127,7 +204,6 @@ describe("RemoteVoicePage", () => {
     await render();
     const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="主页动作"]')!;
     expect(trigger.textContent).toBe("保持原生（默认）");
-    expect(container.textContent).toContain("保持原生的按键直接交给 Windows");
     expect(container.textContent).toContain("接管模式：按键策略接管");
     Object.defineProperty(trigger, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(100, 200, 320, 36) });
     await act(async () => trigger.click());
@@ -224,8 +300,21 @@ describe("RemoteVoicePage", () => {
     expect(container.textContent).toContain("已保存设备（当前不可用）");
     expect(container.textContent).toContain("已保存音频设备（当前不可用）");
     expect(button("连接").disabled).toBe(true);
+    expect(container.textContent).toContain("已保存的遥控器当前不可用");
+    expect(container.textContent).not.toContain("没有发现已配对的兼容遥控器");
+    expect(container.textContent).toContain(missing.audioRouteMessage);
+  });
+
+  it("shows pairing guidance when no devices are paired and none were previously selected", async () => {
+    const current = snapshot();
+    current.devices = [];
+    current.settings.deviceId = null;
+    mocks.load.mockResolvedValue(current);
+    mocks.refreshDevices.mockResolvedValue(current);
+    await render();
     expect(container.textContent).toContain("没有发现已配对的兼容遥控器");
-    expect(container.textContent).toContain("请选择虚拟音频输出");
+    expect(container.textContent).not.toContain("已保存的遥控器当前不可用");
+    expect(button("连接").disabled).toBe(true);
   });
 
   it("saves output and button selections using the complete current settings", async () => {
@@ -233,14 +322,12 @@ describe("RemoteVoicePage", () => {
     const output = container.querySelector<HTMLSelectElement>('[aria-label="虚拟音频输出"]')!;
     await act(async () => { output.value = "cable-1"; output.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(mocks.updateSettings).toHaveBeenLastCalledWith({ ...snapshot().settings, audioOutputId: "cable-1" });
+    expect(container.textContent).not.toContain(snapshot().audioRouteMessage);
     const mapping = container.querySelector<HTMLSelectElement>('[aria-label="确定动作"]')!;
     await act(async () => { mapping.value = "screenshot"; mapping.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(mocks.updateSettings).toHaveBeenLastCalledWith({
       ...snapshot().settings, audioOutputId: "cable-1", buttonMappings: [{ button: "ok", action: "screenshot" }]
     });
-    expect(container.textContent).toContain("保持原生的按键直接交给 Windows");
-    expect(container.textContent).toContain("按住说话”设为 Ctrl+Win");
-    expect(container.querySelector("details summary")?.textContent).toContain("输入法与麦克风设置");
   });
 
   it("persists the production return-button mapping as backspace while preserving all other settings", async () => {
@@ -263,9 +350,54 @@ describe("RemoteVoicePage", () => {
       buttonMappings: [{ button: "menu", action: "volume_mute" }, { button: "back", action: "backspace" }]
     });
     expect(trigger.textContent).toBe("退格键");
-    expect(container.textContent).toContain("退格和音量加减支持长按连续触发，松开停止");
     expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(mocks.connect).not.toHaveBeenCalled(); expect(mocks.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("keeps screen off opt-in and preserves the previous button binding until a save succeeds", async () => {
+    const current = snapshot();
+    current.settings.audioOutputId = "cable-1";
+    current.settings.buttonMappings = [{ button: "tv", action: "switch_window" }, { button: "menu", action: "screenshot" }];
+    current.buttons = [{ id: "tv", label: "电视" }, { id: "menu", label: "菜单" }, { id: "power", label: "电源" }];
+    current.actions = [
+      { id: "native", label: "保持原生（默认）" }, { id: "switch_window", label: "切换窗口（Alt+Tab）" },
+      { id: "screenshot", label: "区域截图" }, { id: "screen_off", label: "熄屏" }
+    ];
+    mocks.load.mockResolvedValue(current);
+    mocks.refreshDevices.mockResolvedValue(current);
+    mocks.updateSettings.mockRejectedValueOnce("按键设置保存失败。")
+      .mockImplementation(async (settings) => ({ ...current, settings }));
+    await render();
+
+    const menu = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="菜单动作"]')!;
+    const tv = container.querySelector('[role="combobox"][aria-label="电视动作"]')!;
+    const power = container.querySelector('[role="combobox"][aria-label="电源动作"]')!;
+    expect(menu.textContent).toBe("区域截图");
+    expect(tv.textContent).toBe("切换窗口（Alt+Tab）");
+    expect(power.textContent).toBe("保持原生（默认）");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+
+    Object.defineProperty(menu, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(100, 200, 320, 36) });
+    const chooseScreenOff = async () => {
+      await act(async () => menu.click());
+      const option = [...document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')]
+        .find((item) => item.textContent === "熄屏")!;
+      expect(option.getAttribute("aria-disabled")).not.toBe("true");
+      await act(async () => option.click());
+    };
+    const expected = { ...current.settings, buttonMappings: [{ button: "tv", action: "switch_window" }, { button: "menu", action: "screen_off" }] };
+    await chooseScreenOff();
+    expect(mocks.updateSettings).toHaveBeenNthCalledWith(1, expected);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("按键设置保存失败");
+    expect(menu.textContent).toBe("区域截图");
+
+    await chooseScreenOff();
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    expect(mocks.updateSettings).toHaveBeenNthCalledWith(2, expected);
+    expect(menu.textContent).toBe("熄屏");
+    expect(tv.textContent).toBe("切换窗口（Alt+Tab）");
+    expect(power.textContent).toBe("保持原生（默认）");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("offers the backend window-switch action for TV and persists only the chosen mapping", async () => {
@@ -293,7 +425,6 @@ describe("RemoteVoicePage", () => {
       buttonMappings: [{ button: "menu", action: "volume_mute" }, { button: "tv", action: "switch_window" }]
     });
     expect(trigger.textContent).toBe("切换窗口（Alt+Tab）");
-    expect(container.textContent).toContain("用方向键选择、确认键切换、返回键取消，关闭后恢复原绑定");
     expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(mocks.connect).not.toHaveBeenCalled(); expect(mocks.disconnect).not.toHaveBeenCalled();
   });
@@ -315,11 +446,7 @@ describe("RemoteVoicePage", () => {
     const volume = container.querySelector<HTMLSelectElement>('select[aria-label="音量加动作"]')!;
     expect([...volume.options].find((option) => option.value === "volume_down")?.disabled).toBe(true);
     expect([...volume.options].find((option) => option.value === "volume_up")?.disabled).toBe(false);
-    expect(container.textContent).toContain("电源键选择“保持原生”时沿用 Windows 电源行为");
     expect(container.textContent).toContain("基本模式仍可能休眠");
-    expect(container.textContent).toContain("长按关机暂用电视键或菜单键");
-    expect(container.textContent).toContain("提前松开、断开连接、停用遥控器模块");
-    expect(container.textContent).toContain("更改按键映射和长按时长");
     const menu = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="菜单动作"]')!;
     Object.defineProperty(menu, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(100, 200, 320, 36) });
     await act(async () => menu.click());
@@ -359,15 +486,9 @@ describe("RemoteVoicePage", () => {
     await render();
     expect(container.querySelector('[role="combobox"][aria-label="静音动作"]')).toBeNull();
     expect(container.textContent).not.toContain("静音键");
-    expect(container.textContent).toContain("完整按键支持生效后，保持原生的按键直接交给 Windows");
-    expect(container.textContent).toContain("禁用的按键不响应");
-    expect(container.textContent).toContain("关闭或失效后恢复系统基本路径，普通键盘不受影响");
-    expect(container.textContent).toContain("动作效果需分别确认");
     expect(container.textContent).not.toContain("报告层增强尚未接入");
-    expect(container.textContent).toContain("动作配置仅作用于实际收到的按键信号");
     expect(container.textContent).not.toContain("尚未收到返回和音量加减的按键信号");
-    expect(container.textContent).toContain("最近按键：菜单");
-    expect(container.textContent).toContain("动作是否完成需分别确认");
+    expect([...container.querySelectorAll('[role="status"]')].some((status) => status.textContent === "最近按键：菜单")).toBe(true);
     const menu = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="菜单动作"]')!;
     Object.defineProperty(menu, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(100, 200, 320, 36) });
     await act(async () => menu.click());
@@ -485,7 +606,7 @@ describe("RemoteVoicePage", () => {
     mocks.load.mockResolvedValue(idle); mocks.refreshDevices.mockResolvedValue(idle);
     await render();
     expect(mocks.armAudioCapture).not.toHaveBeenCalled(); expect(mocks.saveAudioCapture).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("保存送入虚拟声卡前的音频，已做降噪、人声增强、增益和限幅处理");
+    expect(container.querySelector('section[aria-label="音频留样"]')?.textContent).toContain("最长 60 秒");
     mocks.armAudioCapture.mockResolvedValue(audioCaptureSnapshot("armed"));
     await act(async () => button("录制下一段").click());
     expect(mocks.armAudioCapture).toHaveBeenCalledOnce();
@@ -623,7 +744,7 @@ describe("RemoteVoicePage", () => {
     expect(visibleCopy.textContent).not.toContain("654321"); expect(visibleCopy.textContent).not.toContain("777");
     const observed: RemoteVoiceSnapshot = { ...current, reportCapture: { ...current.reportCapture!, state: "observed", observedButtons: ["back", "volume_down"] } };
     mocks.load.mockResolvedValue(observed); await act(async () => notify());
-    expect(group.querySelector('p[role="status"]')?.textContent).toBe("已收到：返回、音量减。这里只表示收到按键，系统音量和其他动作需分别确认。");
+    expect(group.querySelector('p[role="status"]')?.textContent).toBe("已收到：返回、音量减");
     expect(group.textContent).not.toContain("动作成功");
   });
 
@@ -642,13 +763,12 @@ describe("RemoteVoicePage", () => {
     mocks.load.mockResolvedValue(current); mocks.refreshDevices.mockResolvedValue(current);
     await render();
     const group = container.querySelector('section[aria-label="完整按键支持"]')!;
-    expect(group.querySelector('p[role="status"]')?.textContent).toBe(`已收到：${current.buttons.map((button) => button.label).join("、")}、语音。这里只表示收到按键，系统音量和其他动作需分别确认。`);
-    expect(group.textContent).toContain("以管理员权限加载原生组件，接管遥控器已知按键");
+    expect(group.querySelector('p[role="status"]')?.textContent).toBe(`已收到：${current.buttons.map((button) => button.label).join("、")}、语音`);
+    expect(group.textContent).toContain("管理员权限");
     expect(group.querySelector("details")?.textContent).toContain("接收组件：Rust 原生 DLL");
     const primaryCopy = group.cloneNode(true) as HTMLElement; primaryCopy.querySelector("details")?.remove();
     expect(primaryCopy.textContent).not.toContain("Rust 原生 DLL");
     expect(container.textContent).toContain("最近按键：语音");
-    expect(container.textContent).toContain("退格和音量加减支持长按连续触发，松开停止");
     expect(container.textContent).not.toContain("全部按键验证通过");
     expect(mocks.updateSettings).not.toHaveBeenCalled();
   });
@@ -697,8 +817,6 @@ describe("RemoteVoicePage", () => {
     expect(mainCopy.textContent).not.toContain("已接管成功");
     if (suppressedReportCount === 0) expect(group.querySelector('p[role="status"]')).toBeNull();
     expect(container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="确定动作"]')?.textContent).toBe("不绑定动作");
-    expect(container.textContent).toContain("语音键仍使用工具箱语音");
-    expect(container.textContent).toContain("退格和音量加减支持长按连续触发，松开停止");
     expect(mocks.updateSettings).not.toHaveBeenCalled();
   });
 

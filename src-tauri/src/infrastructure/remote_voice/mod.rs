@@ -47,6 +47,7 @@ pub enum RemoteAction {
     VolumeDown,
     VolumeMute,
     ShowDesktop,
+    ScreenOff,
     SwitchWindow,
     WindowMoveHold,
     ShutdownHold,
@@ -724,6 +725,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("volume_down", "音量减"),
     ("volume_mute", "静音"),
     ("show_desktop", "返回桌面"),
+    ("screen_off", "熄屏"),
     ("switch_window", "切换窗口（Alt+Tab）"),
     ("window_move_hold", "移屏选择（再按左右）"),
     ("shutdown_hold", "长按关机"),
@@ -836,6 +838,7 @@ mod tests {
     fn action_mappings_round_trip_without_changing_other_or_default_bindings() {
         for (button, action, id, label) in [
             ("back", RemoteAction::Backspace, "backspace", "退格键"),
+            ("menu", RemoteAction::ScreenOff, "screen_off", "熄屏"),
             (
                 "tv",
                 RemoteAction::SwitchWindow,

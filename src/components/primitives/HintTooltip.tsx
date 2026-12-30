@@ -14,8 +14,9 @@ type HintTooltipProps = {
   content: string;
   label?: string;
   className?: string;
-  symbol?: "!" | "i";
+  symbol?: "!" | "i" | "?";
   interactive?: boolean;
+  hideWhenDetached?: boolean;
 };
 
 type TooltipPosition = {
@@ -38,7 +39,8 @@ export function HintTooltip({
   label = "查看提示",
   className = "",
   symbol = "!",
-  interactive = false
+  interactive = false,
+  hideWhenDetached = false
 }: HintTooltipProps) {
   const tooltipId = useId();
   const anchorRef = useRef<HTMLSpanElement>(null);
@@ -48,7 +50,7 @@ export function HintTooltip({
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
 
-  const updatePosition = useCallback(() => {
+  const updatePosition = useCallback((event?: Event) => {
     const anchor = anchorRef.current;
     const bubble = bubbleContainerRef.current;
     if (!anchor || !bubble) {
@@ -56,6 +58,15 @@ export function HintTooltip({
     }
 
     const rect = anchor.getBoundingClientRect();
+    const scroller = event?.target;
+    if (hideWhenDetached && scroller instanceof HTMLElement && scroller.contains(anchor)) {
+      const bounds = scroller.getBoundingClientRect();
+      if (rect.bottom <= bounds.top || rect.top >= bounds.bottom || rect.right <= bounds.left || rect.left >= bounds.right) {
+        setOpen(false);
+        setPosition(null);
+        return;
+      }
+    }
     const bubbleWidth = bubble.offsetWidth;
     const bubbleHeight = bubble.offsetHeight;
     const spaceAbove = rect.top - EDGE_PADDING - TOOLTIP_OFFSET;
@@ -77,7 +88,7 @@ export function HintTooltip({
       arrowLeft: clamp(anchorCenter - left - 5, 6, bubbleWidth - 16),
       theme: anchor.closest<HTMLElement>("[data-theme]")?.dataset.theme
     });
-  }, []);
+  }, [hideWhenDetached]);
 
   const cancelScheduledHide = () => {
     if (hideTimerRef.current !== null) {
